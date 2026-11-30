@@ -13,7 +13,7 @@ public class HUICRSyncDemos : ModuleRules
 		PrivateDefinitions.Add("WITH_ASSEMBLY_ISDK=" + (bUseISDK ? "1" : "0"));
 		if (bUseISDK)
 		{
-			PrivateDependencyModuleNames.AddRange(new[] { "OculusInteraction", "OculusInteractionPrebuilts" });
+			PrivateDependencyModuleNames.AddRange(new[] { "OculusInteraction", "OculusInteractionPrebuilts", "EnhancedInput" });
 		}
 		if (Target.Platform == UnrealTargetPlatform.Android)
 		{
