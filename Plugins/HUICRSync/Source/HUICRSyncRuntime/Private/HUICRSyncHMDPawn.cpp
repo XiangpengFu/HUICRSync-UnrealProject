@@ -8,6 +8,12 @@
 #include "HUICRSyncPayloadLibrary.h"
 #include "HUICRSyncSubsystem.h"
 #include "UObject/UnrealType.h"
+#if HUICR_WITH_QUEST_INPUT
+#include "MotionControllerComponent.h"
+#include "Rig/IsdkRayInteractionRigComponent.h"
+#include "Rig/IsdkRigComponent.h"
+#include "StructTypes.h"
+#endif
 
 namespace
 {
@@ -256,6 +262,8 @@ void AHUICRSyncHMDPawn::BeginPlay()
 	Super::BeginPlay();
 	if (SyncSubsystem)
 	{
+		SyncSubsystem->OnPreferredHandChanged.AddUniqueDynamic(this, &ThisClass::ApplyPreferredHand);
+		ApplyPreferredHand(SyncSubsystem->GetPreferredHand());
 		InitHUIID();
 		SyncSubsystem->OnPrepareNetDataSend.AddDynamic(this, &AHUICRSyncHMDPawn::HandlePrepareNetDataSend);
 		SyncSubsystem->OnNetDataReceived.AddDynamic(this, &AHUICRSyncHMDPawn::DeserializePayload);
@@ -267,6 +275,7 @@ void AHUICRSyncHMDPawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	if (SyncSubsystem)
 	{
+		SyncSubsystem->OnPreferredHandChanged.RemoveDynamic(this, &ThisClass::ApplyPreferredHand);
 		SyncSubsystem->UnregisterLocalHMDPawn(this);
 		SyncSubsystem->OnPrepareNetDataSend.RemoveDynamic(this, &AHUICRSyncHMDPawn::HandlePrepareNetDataSend);
 		SyncSubsystem->OnNetDataReceived.RemoveDynamic(this, &AHUICRSyncHMDPawn::DeserializePayload);
@@ -281,6 +290,41 @@ void AHUICRSyncHMDPawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
+void AHUICRSyncHMDPawn::ApplyPreferredHand(EHUICRHand Hand)
+{
+#if HUICR_WITH_QUEST_INPUT
+	if (!HasLocalPlayerController(*this))
+	{
+		return;
+	}
+	const EIsdkHandedness PointingHand = Hand == EHUICRHand::Left ? EIsdkHandedness::Left : EIsdkHandedness::Right;
+	TInlineComponentArray<UIsdkRigComponent*> Rigs(this);
+	for (UIsdkRigComponent* Rig : Rigs)
+	{
+		// ISDK's ray rig gates both the visual and selection, independently of grab and poke.
+		if (UIsdkRayInteractionRigComponent* Ray = Rig->GetRayInteraction())
+		{
+			Ray->SetActive(Rig->GetHandedness() == PointingHand);
+		}
+	}
+	// Optional visual pointers keep their authored grip-relative offset, orientation and size.
+	const FName GripSource = Hand == EHUICRHand::Left ? FName(TEXT("Left")) : FName(TEXT("Right"));
+	TInlineComponentArray<UMotionControllerComponent*> Controllers(this);
+	for (UMotionControllerComponent* Grip : Controllers)
+	{
+		if (Grip->GetTrackingMotionSource() == GripSource)
+		{
+			for (UActorComponent* Component : GetComponentsByTag(USceneComponent::StaticClass(), TEXT("HUICR.PointingVisual")))
+			{
+				auto* Visual = CastChecked<USceneComponent>(Component);
+				Visual->AttachToComponent(Grip, FAttachmentTransformRules::KeepRelativeTransform, Visual->GetAttachSocketName());
+			}
+			break;
+		}
+	}
+#endif
+}
+
 void AHUICRSyncHMDPawn::NotifyControllerChanged()
 {
 	Super::NotifyControllerChanged();
@@ -290,6 +334,7 @@ void AHUICRSyncHMDPawn::NotifyControllerChanged()
 	}
 	if (HasLocalPlayerController(*this))
 	{
+		ApplyPreferredHand(SyncSubsystem->GetPreferredHand());
 		InitHUIID();
 	}
 	else

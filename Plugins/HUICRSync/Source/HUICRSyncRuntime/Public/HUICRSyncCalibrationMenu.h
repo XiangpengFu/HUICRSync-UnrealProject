@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Blueprint/UserWidget.h"
+#include "HUICRSyncTypes.h"
 #include "HUICRSyncCalibrationMenu.generated.h"
 
 class UHUICRSyncSubsystem;
@@ -24,6 +25,12 @@ private:
 
 	UFUNCTION()
 	void OpenSpaceSetup();
+
+	UFUNCTION()
+	void SelectPreferredHand(FString Selection, ESelectInfo::Type SelectionType);
+
+	UFUNCTION()
+	void RefreshPreferredHand(EHUICRHand Hand);
 
 	UFUNCTION()
 	void CancelTurn();

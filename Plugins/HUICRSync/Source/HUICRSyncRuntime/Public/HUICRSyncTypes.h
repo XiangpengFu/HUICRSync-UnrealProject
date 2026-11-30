@@ -4,6 +4,13 @@
 #include "HUICRSyncTypes.generated.h"
 
 UENUM(BlueprintType)
+enum class EHUICRHand : uint8
+{
+	Right,
+	Left
+};
+
+UENUM(BlueprintType)
 enum class EHUICRSyncRole : uint8
 {
 	None UMETA(DisplayName = "None"),

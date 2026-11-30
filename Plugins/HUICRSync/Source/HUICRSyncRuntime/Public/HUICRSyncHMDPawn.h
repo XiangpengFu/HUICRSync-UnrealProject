@@ -111,6 +111,9 @@ protected:
 	void HandlePrepareNetDataSend();
 
 private:
+	UFUNCTION()
+	void ApplyPreferredHand(EHUICRHand Hand);
+
 	UPROPERTY(Transient)
 	TObjectPtr<AHUICRSyncActor> PawnSyncEndpoint;
 

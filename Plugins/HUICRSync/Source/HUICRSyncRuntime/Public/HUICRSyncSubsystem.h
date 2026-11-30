@@ -70,6 +70,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FHUICRSyncConnectionStateChanged, bo
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FHUICRSyncCalibrationStateChanged, bool, bCalibrationState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FHUICRSyncMotionParallaxStateChanged, bool, bMotionParallaxState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FHUICRSyncSimpleEvent);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FHUICRPreferredHandChanged, EHUICRHand, NewHand);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FHUICRSyncCommandReceived, const FString&, Address, const TArray<FHUICRSyncCommandArg>&, Args);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FHUICRSyncWorldChanged, int32, WorldID);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FHUICRSyncSelectedScreenChanged, int32, ScreenID);
@@ -90,6 +91,16 @@ public:
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 	virtual bool IsTickable() const override;
+
+	/** Local pointing hand for this player's headset, available before connecting to the PC. */
+	UFUNCTION(BlueprintPure, Category = "HUICR Sync|Input")
+	EHUICRHand GetPreferredHand() const { return PreferredHand; }
+
+	UFUNCTION(BlueprintCallable, Category = "HUICR Sync|Input")
+	void SetPreferredHand(EHUICRHand Hand);
+
+	UPROPERTY(BlueprintAssignable, Category = "HUICR Sync|Input")
+	FHUICRPreferredHandChanged OnPreferredHandChanged;
 
 	UPROPERTY(BlueprintReadOnly, Category = "HUICR Sync")
 	EHUICRSyncRole Role = EHUICRSyncRole::None;
@@ -440,6 +451,8 @@ public:
 		const FHUICRSyncGuestActorMapping& GuestMapping);
 
 private:
+	EHUICRHand PreferredHand = EHUICRHand::Right;
+
 	friend class AHUICRSyncActor;
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FHUICRSyncCalibrationTest;

@@ -28,12 +28,20 @@ public class HUICRSyncRuntime : ModuleRules
 			PublicDefinitions.Add("HUICR_WITH_NDISPLAY=0");
 		}
 
+		bool bHasQuestInput = Target.Platform == UnrealTargetPlatform.Android ||
+			(Target.Platform == UnrealTargetPlatform.Win64 && Target.Type == TargetType.Editor);
+		PrivateDefinitions.Add("HUICR_WITH_QUEST_INPUT=" + (bHasQuestInput ? "1" : "0"));
+		if (bHasQuestInput)
+		{
+			PrivateDependencyModuleNames.AddRange(new[] { "OculusInteraction", "OculusInteractionPrebuilts", "HeadMountedDisplay" });
+		}
+
 		if (Target.Platform == UnrealTargetPlatform.Android)
 		{
 			// MRUK's public anchor and subsystem headers include types from these private SDK dependencies.
 			PrivateDependencyModuleNames.AddRange(new string[]
 			{
-				"MRUtilityKit", "OculusXRAnchors", "ProceduralMeshComponent", "HeadMountedDisplay", "Json", "AndroidPermission"
+				"MRUtilityKit", "OculusXRAnchors", "ProceduralMeshComponent", "Json", "AndroidPermission"
 			});
 		}
 	}

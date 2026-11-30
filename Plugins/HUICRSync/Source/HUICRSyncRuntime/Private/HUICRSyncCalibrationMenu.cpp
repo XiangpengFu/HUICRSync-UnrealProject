@@ -2,6 +2,7 @@
 
 #include "Components/Button.h"
 #include "Components/CheckBox.h"
+#include "Components/ComboBoxString.h"
 #include "Components/TextBlock.h"
 #include "Engine/GameInstance.h"
 #include "EngineUtils.h"
@@ -39,6 +40,12 @@ void UHUICRSyncCalibrationMenu::NativeConstruct()
 	}
 	if (Session.IsValid())
 	{
+		if (auto* Selector = Cast<UComboBoxString>(GetWidgetFromName(TEXT("PreferredHandSelector"))))
+		{
+			RefreshPreferredHand(Session->GetPreferredHand());
+			Selector->OnSelectionChanged.AddUniqueDynamic(this, &ThisClass::SelectPreferredHand);
+			Session->OnPreferredHandChanged.AddUniqueDynamic(this, &ThisClass::RefreshPreferredHand);
+		}
 		Session->OnCalibrationUIStateChanged.AddUniqueDynamic(this, &ThisClass::RefreshCalibrationControls);
 	}
 	if (UButton* Cancel = Cast<UButton>(GetWidgetFromName(TEXT("CancelCalibrationRound"))))
@@ -54,8 +61,13 @@ void UHUICRSyncCalibrationMenu::NativeConstruct()
 
 void UHUICRSyncCalibrationMenu::NativeDestruct()
 {
+	if (auto* Selector = Cast<UComboBoxString>(GetWidgetFromName(TEXT("PreferredHandSelector"))))
+	{
+		Selector->OnSelectionChanged.RemoveDynamic(this, &ThisClass::SelectPreferredHand);
+	}
 	if (Session.IsValid())
 	{
+		Session->OnPreferredHandChanged.RemoveDynamic(this, &ThisClass::RefreshPreferredHand);
 		Session->OnCalibrationUIStateChanged.RemoveDynamic(this, &ThisClass::RefreshCalibrationControls);
 	}
 	if (UButton* SetupButton = Cast<UButton>(GetWidgetFromName(TEXT("SetUpSpace"))))
@@ -69,6 +81,22 @@ void UHUICRSyncCalibrationMenu::NativeDestruct()
 	SpaceSetup.Reset();
 	Session.Reset();
 	Super::NativeDestruct();
+}
+
+void UHUICRSyncCalibrationMenu::RefreshPreferredHand(EHUICRHand Hand)
+{
+	if (auto* Selector = Cast<UComboBoxString>(GetWidgetFromName(TEXT("PreferredHandSelector"))))
+	{
+		Selector->SetSelectedOption(Hand == EHUICRHand::Left ? TEXT("Left") : TEXT("Right"));
+	}
+}
+
+void UHUICRSyncCalibrationMenu::SelectPreferredHand(FString Selection, ESelectInfo::Type SelectionType)
+{
+	if (Session.IsValid() && (Selection == TEXT("Left") || Selection == TEXT("Right")))
+	{
+		Session->SetPreferredHand(Selection == TEXT("Left") ? EHUICRHand::Left : EHUICRHand::Right);
+	}
 }
 
 void UHUICRSyncCalibrationMenu::RefreshCalibrationControls()

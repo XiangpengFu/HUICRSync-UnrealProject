@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "HUICRSyncActor.h"
 #include "HUICRSyncHMDManagerBase.h"
+#include "HUICRSyncHandPreferenceSave.h"
 #include "HUICRSyncPCManagerBase.h"
 #include "HUICRSyncPayloadLibrary.h"
 #include "IPAddress.h"
@@ -55,6 +56,11 @@ namespace HUICRSyncProtocol
 	}
 }
 
+namespace
+{
+	const FString HandPreferenceSlot(TEXT("HUICRSync_LocalHandPreference"));
+}
+
 UHUICRSyncSubsystem::UHUICRSyncSubsystem()
 {
 	HMDToPCTransform = FTransform::Identity;
@@ -64,8 +70,32 @@ UHUICRSyncSubsystem::UHUICRSyncSubsystem()
 void UHUICRSyncSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	if (UGameplayStatics::DoesSaveGameExist(HandPreferenceSlot, 0))
+	{
+		const auto* Save = Cast<UHUICRSyncHandPreferenceSave>(UGameplayStatics::LoadGameFromSlot(HandPreferenceSlot, 0));
+		if (Save && Save->PreferredHand == EHUICRHand::Left)
+		{
+			PreferredHand = EHUICRHand::Left;
+		}
+	}
 	ResetLocalSession();
 	LocalIpAddress = ResolveLocalIpAddress();
+}
+
+void UHUICRSyncSubsystem::SetPreferredHand(EHUICRHand Hand)
+{
+	if (PreferredHand == Hand || (Hand != EHUICRHand::Left && Hand != EHUICRHand::Right))
+	{
+		return;
+	}
+	PreferredHand = Hand;
+	auto* Save = NewObject<UHUICRSyncHandPreferenceSave>();
+	Save->PreferredHand = Hand;
+	if (!UGameplayStatics::SaveGameToSlot(Save, HandPreferenceSlot, 0))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("HUICRSync could not save the local pointing hand for the next launch."));
+	}
+	OnPreferredHandChanged.Broadcast(Hand);
 }
 
 void UHUICRSyncSubsystem::Deinitialize()
