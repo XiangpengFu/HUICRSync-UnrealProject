@@ -30,7 +30,12 @@ private:
 	bool bRequiresScreen = false;
 	bool bLoading = false;
 	bool bPermissionGranted = false;
-	bool bReloadAfterCurrentLoad = false;
+	bool bReloadQueued = false;
+	bool bCaptureHadFocus = false;
+	bool bCaptureLeftApp = false;
+	int32 ReloadAttempts = 0;
+	double NextRoomReadTime = 0;
+	double RoomReadDeadline = 0;
 	bool bCheckInitialLoad = false;
 	TWeakObjectPtr<UWorld> SetupWorld;
 	TWeakObjectPtr<AActor> LastObservedRoom;
@@ -44,6 +49,8 @@ private:
 	bool OpenCapture();
 	void HandlePermissions(const TArray<FString>& Permissions, const TArray<bool>& Results);
 	void OnForeground();
+	void OnLeavingApp();
+	void QueueCaptureReload();
 
 	UFUNCTION()
 	void CaptureFinished(bool bSuccess);

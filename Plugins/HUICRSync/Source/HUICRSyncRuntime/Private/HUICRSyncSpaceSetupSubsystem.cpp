@@ -12,6 +12,7 @@
 #include "MRUtilityKitAnchorActorSpawner.h"
 #include "MRUtilityKitRoom.h"
 #include "MRUtilityKitSubsystem.h"
+#include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
 #include "TimerManager.h"
 
@@ -20,6 +21,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogHUICRSpaceSetup, Log, All);
 namespace HUICRSpaceSetup
 {
 	const TCHAR* const ScenePermission = TEXT("com.oculus.permission.USE_SCENE");
+	constexpr double RoomReadTimeoutSeconds = 30.0;
 
 	bool SpawnsCalibrationScreens(const AMRUKAnchorActorSpawner& Spawner)
 	{
@@ -73,6 +75,9 @@ void UHUICRSyncSpaceSetupSubsystem::ResetWorld()
 		}
 		UAndroidPermissionCallbackProxy::GetInstance()->OnPermissionsGrantedDelegate.RemoveAll(this);
 		FCoreDelegates::ApplicationHasEnteredForegroundDelegate.RemoveAll(this);
+		FCoreDelegates::ApplicationHasReactivatedDelegate.RemoveAll(this);
+		FCoreDelegates::ApplicationWillEnterBackgroundDelegate.RemoveAll(this);
+		FCoreDelegates::ApplicationWillDeactivateDelegate.RemoveAll(this);
 	}
 #endif
 	SetupWorld.Reset();
@@ -82,7 +87,11 @@ void UHUICRSyncSpaceSetupSubsystem::ResetWorld()
 	Phase = EPhase::Idle;
 	bLoading = false;
 	bRequiresScreen = false;
-	bReloadAfterCurrentLoad = false;
+	bReloadQueued = false;
+	bCaptureHadFocus = bCaptureLeftApp = false;
+	ReloadAttempts = 0;
+	NextRoomReadTime = 0;
+	RoomReadDeadline = 0;
 	bCheckInitialLoad = false;
 	bPermissionGranted = false;
 }
@@ -111,6 +120,9 @@ void UHUICRSyncSpaceSetupSubsystem::RefreshSpaceSetup()
 		bCheckInitialLoad = bPermissionGranted;
 		UAndroidPermissionCallbackProxy::GetInstance()->OnPermissionsGrantedDelegate.AddUObject(this, &ThisClass::HandlePermissions);
 		FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddUObject(this, &ThisClass::OnForeground);
+		FCoreDelegates::ApplicationHasReactivatedDelegate.AddUObject(this, &ThisClass::OnForeground);
+		FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this, &ThisClass::OnLeavingApp);
+		FCoreDelegates::ApplicationWillDeactivateDelegate.AddUObject(this, &ThisClass::OnLeavingApp);
 		if (UMRUKSubsystem* MRUK = GetGameInstance()->GetSubsystem<UMRUKSubsystem>())
 		{
 			MRUK->OnCaptureComplete.AddUniqueDynamic(this, &ThisClass::CaptureFinished);
@@ -202,6 +214,9 @@ bool UHUICRSyncSpaceSetupSubsystem::OpenCapture()
 #if PLATFORM_ANDROID
 	UMRUKSubsystem* MRUK = GetGameInstance()->GetSubsystem<UMRUKSubsystem>();
 	Phase = EPhase::Capturing;
+	bCaptureLeftApp = false;
+	bCaptureHadFocus = FApp::HasVRFocus();
+	bReloadQueued = false;
 	bCheckInitialLoad = false;
 	if (MRUK && MRUK->LaunchSceneCapture())
 	{
@@ -228,6 +243,8 @@ void UHUICRSyncSpaceSetupSubsystem::HandlePermissions(const TArray<FString>& Per
 	if (!bPermissionGranted)
 	{
 		Phase = EPhase::Denied;
+		bReloadQueued = false;
+		bCheckInitialLoad = false;
 	}
 	else if (Phase == EPhase::WaitingForPermission)
 	{
@@ -251,6 +268,32 @@ void UHUICRSyncSpaceSetupSubsystem::OnForeground()
 	{
 		HandlePermissions({ HUICRSpaceSetup::ScenePermission }, { bGranted });
 	}
+	if (bCaptureLeftApp && Phase == EPhase::Capturing && bGranted)
+	{
+		QueueCaptureReload();
+	}
+#endif
+}
+
+void UHUICRSyncSpaceSetupSubsystem::OnLeavingApp()
+{
+	if (Phase == EPhase::Capturing) { bCaptureLeftApp = true; }
+	RoomReadDeadline = 0;
+}
+
+void UHUICRSyncSpaceSetupSubsystem::QueueCaptureReload()
+{
+#if PLATFORM_ANDROID
+	if (Phase != EPhase::Capturing || !SetupWorld.IsValid() || SetupWorld.Get() != GetWorld()) { return; }
+	// On this Meta OpenXR version the completion event can lose its request ID.
+	// Re-read what the OS actually saved after it returns control, including after cancellation.
+	Phase = EPhase::Reloading;
+	bReloadQueued = true;
+	ReloadAttempts = 0;
+	NextRoomReadTime = FPlatformTime::Seconds() + 0.5;
+	RoomReadDeadline = 0;
+	UE_LOG(LogHUICRSpaceSetup, Log, TEXT("Quest Space Setup closed. Queued a fresh read of the saved room."));
+	OnSpaceSetupChanged.Broadcast();
 #endif
 }
 
@@ -261,23 +304,13 @@ void UHUICRSyncSpaceSetupSubsystem::CaptureFinished(bool bSuccess)
 	{
 		return;
 	}
-	UMRUKSubsystem* MRUK = GetGameInstance()->GetSubsystem<UMRUKSubsystem>();
-	if (bSuccess && MRUK)
+	if (bSuccess)
 	{
-		UE_LOG(LogHUICRSpaceSetup, Log, TEXT("Quest Space Setup finished. Reloading the room from the headset."));
-		Phase = EPhase::Reloading;
-		// A discovery that began before the user edited the room cannot confirm the new layout.
-		bReloadAfterCurrentLoad = MRUK->SceneLoadStatus == EMRUKInitStatus::Busy;
-		if (!bReloadAfterCurrentLoad)
-		{
-			MRUK->LoadSceneFromDevice();
-		}
+		QueueCaptureReload();
+		return;
 	}
-	else
-	{
-		Phase = EPhase::Cancelled;
-		UE_LOG(LogHUICRSpaceSetup, Log, TEXT("Quest Space Setup was cancelled or failed. Keeping the previous room."));
-	}
+	Phase = EPhase::Cancelled;
+	UE_LOG(LogHUICRSpaceSetup, Log, TEXT("Quest Space Setup was cancelled or failed. Keeping the previous room."));
 	OnSpaceSetupChanged.Broadcast();
 #endif
 }
@@ -289,12 +322,22 @@ void UHUICRSyncSpaceSetupSubsystem::SceneLoaded(bool bSuccess)
 	{
 		return;
 	}
-	if (bReloadAfterCurrentLoad)
+	if (bReloadQueued)
 	{
 		// Let all listeners finish processing the older discovery before starting the new one.
 		return;
 	}
 	const bool bSetupReload = Phase == EPhase::Reloading;
+	if (bSetupReload && !bSuccess && ReloadAttempts < 4)
+	{
+		// Quest can restore input before its room tracking is ready. Retry on a later tick,
+		// including when MRUK reports a failure synchronously from LoadSceneFromDevice().
+		bReloadQueued = true;
+		NextRoomReadTime = FPlatformTime::Seconds() + ReloadAttempts;
+		RoomReadDeadline = 0;
+		UE_LOG(LogHUICRSpaceSetup, Log, TEXT("Room read %d failed after Space Setup. Waiting to retry."), ReloadAttempts);
+		return;
+	}
 	if (bSetupReload || (bSuccess && Phase == EPhase::LoadFailed))
 	{
 		Phase = bSuccess ? EPhase::Idle : EPhase::LoadFailed;
@@ -314,15 +357,44 @@ void UHUICRSyncSpaceSetupSubsystem::CheckCurrentRoom()
 		return;
 	}
 	UMRUKSubsystem* MRUK = GetGameInstance()->GetSubsystem<UMRUKSubsystem>();
-	if (MRUK && Phase != EPhase::Capturing && MRUK->SceneLoadStatus != EMRUKInitStatus::Busy)
+	const bool bFocused = !FApp::UseVRFocus() || FApp::HasVRFocus();
+	if (Phase == EPhase::Capturing && FApp::UseVRFocus())
+	{
+		if (!bFocused && bCaptureHadFocus) { bCaptureLeftApp = true; }
+		if (bFocused && bCaptureLeftApp) { QueueCaptureReload(); }
+		bCaptureHadFocus |= bFocused;
+	}
+	const double Now = FPlatformTime::Seconds();
+	if (Phase == EPhase::Reloading)
+	{
+		if (!bFocused) { RoomReadDeadline = 0; }
+		else if (RoomReadDeadline == 0) { RoomReadDeadline = Now + HUICRSpaceSetup::RoomReadTimeoutSeconds; }
+		else if (Now >= RoomReadDeadline)
+		{
+			// A discovery can remain pending if room tracking stops. A late result can still recover.
+			Phase = EPhase::LoadFailed;
+			UE_LOG(LogHUICRSpaceSetup, Warning, TEXT("Timed out reading the room after Space Setup (attempts=%d, MRUK busy=%d, discovery running=%d)."),
+				ReloadAttempts, MRUK && MRUK->SceneLoadStatus == EMRUKInitStatus::Busy, MRUK && MRUK->DiscoveryIsRunning());
+			OnSpaceSetupChanged.Broadcast();
+		}
+	}
+	if ((bReloadQueued || bCheckInitialLoad) && MRUK && Phase != EPhase::Capturing &&
+		MRUK->SceneLoadStatus != EMRUKInitStatus::Busy && !MRUK->DiscoveryIsRunning())
 	{
 		// Give the map's existing BeginPlay permission/load flow first chance to discover the room.
 		const bool bReadInitial = bCheckInitialLoad && Phase == EPhase::Idle &&
 			bPermissionGranted && MRUK->SceneLoadStatus != EMRUKInitStatus::Complete;
 		bCheckInitialLoad = false;
-		if (bReloadAfterCurrentLoad || bReadInitial)
+		const bool bReadAfterCapture = bReloadQueued && bPermissionGranted && bFocused && Now >= NextRoomReadTime;
+		if (bReadAfterCapture || bReadInitial)
 		{
-			bReloadAfterCurrentLoad = false;
+			if (bReadAfterCapture)
+			{
+				Phase = EPhase::Reloading;
+				bReloadQueued = false;
+				++ReloadAttempts;
+				RoomReadDeadline = Now + HUICRSpaceSetup::RoomReadTimeoutSeconds;
+			}
 			MRUK->LoadSceneFromDevice();
 		}
 	}

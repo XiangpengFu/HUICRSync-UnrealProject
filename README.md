@@ -44,6 +44,10 @@ TVCG Paper DOI: `10.1109/TVCG.2026.3747530`
 5. Configure PC IP and sync port from the HMD widget or manager.
 6. Run connection, calibration, initial sync spawn, and game start in that order.
 
+### Try the included demos
+
+The PC and Quest start in the three-asset showcase. Both PC maps use the same single-screen nDisplay configuration. After calibration, the Host can select **Open puzzles** above the main screen to bring everyone into the assembly room, or **Back to showcase** beside the puzzle button to return. Every player can assemble, score and replay the bridge, house and castle. [Build and launch the demos](Plugins/HUICRSync/Tools/Assembly/README.md).
+
 ### One PC avatar per headset
 
 The sample pairs `BP_HUICRPawn_HMD` with `BP_HUICRPawnSyncActor_PC`. When a headset connects with its player pawn, the PC spawns its avatar and assigns both the same participant ID. Disconnecting removes that avatar. A Guest promoted to Host keeps its existing avatar and ID.

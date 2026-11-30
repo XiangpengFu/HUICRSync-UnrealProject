@@ -17,6 +17,9 @@ struct FIPv4Endpoint;
 struct FInstancedStruct;
 enum class EHUICRSyncFieldSource : uint8;
 
+UENUM(BlueprintType)
+enum class EHUICRDemoScene : uint8 { None, Showcase, Assembly };
+
 enum class EHUICRSyncSceneOp : uint8
 {
 	Reset,
@@ -46,6 +49,10 @@ struct FHUICRSyncPeerRuntimeState
 	FGuid AppliedLayout;
 	FTransform HMDToPC = FTransform::Identity;
 	bool bHasCalibrated = false;
+	bool bSupportsHostCalibratorScale = false;
+	bool bSupportsDemoTravel = false;
+	int32 LoadedDemoRevision = INDEX_NONE;
+	double DemoTravelGraceUntil = 0;
 	int32 SceneGeneration = 0;
 	int32 ReadySceneGeneration = 0;
 	int32 SceneSequence = 1;
@@ -170,6 +177,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "HUICR Sync|Calibration")
 	bool CanStartLocalCalibration() const;
 
+	UFUNCTION(BlueprintPure, Category = "HUICR Sync|Demo")
+	EHUICRDemoScene GetCurrentDemoScene() const;
+	UFUNCTION(BlueprintPure, Category = "HUICR Sync|Demo")
+	bool CanRequestDemoSceneChange() const;
+	/** Ask the PC to move the group to one of the two bundled scenes. Only the current Host can request this. */
+	UFUNCTION(BlueprintCallable, Category = "HUICR Sync|Demo")
+	bool RequestDemoSceneChange(EHUICRDemoScene Destination);
+	bool IsLoadingDemoScene() const { return bOpeningDemoScene; }
+	void PrepareDemoHMDManager(AHUICRSyncHMDManagerBase& Manager) const;
+
 	UFUNCTION(BlueprintCallable, Category = "HUICR Sync|Calibration")
 	bool RequestCalibrationTurn();
 
@@ -181,6 +198,9 @@ public:
 	bool SubmitCalibration(const FHUICRSyncCalibrationLayout& LocalMeasurements);
 	bool RequestCalibrationPreview(int32 ScreenID);
 	bool UsesManagedCalibration() const { return bManagedCalibration; }
+	bool CanEditCalibrationScreenPose(int32 ScreenID) const;
+	bool CanEditCalibrationScreenSize() const;
+	AHUICRSyncHMDManagerBase* GetCalibrationHMDManager() const;
 	bool RequestSyncFieldSource(AHUICRSyncActor* Actor, FName Field, EHUICRSyncFieldSource Source, const TArray<uint8>& SpecifiedValue);
 	bool HasAppliedCalibration() const;
 	void RestoreLocalCalibrationId(const FGuid& LayoutId);
@@ -423,10 +443,13 @@ private:
 	friend class AHUICRSyncActor;
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FHUICRSyncCalibrationTest;
+	friend class FHUICRDemoTravelTest;
 #endif
 	TWeakObjectPtr<AHUICRSyncPCManagerBase> CalibrationPC;
 	TWeakObjectPtr<AHUICRSyncHMDManagerBase> CalibrationHMD;
 	FHUICRSyncCalibrationLayout CommittedCalibration;
+	bool bRemoteSupportsHostCalibratorScale = false;
+	bool bRemoteHasHostCalibratorScale = false;
 	FHUICRSyncGuestActorMapping GuestActorMapping;
 	struct FCalibrationTurn
 	{
@@ -609,7 +632,25 @@ private:
 	bool EnsureSenderSocket();
 	void ClearSessionTraffic();
 	void ResetLocalSession();
-	void WriteSessionHeader(FArchive& Writer, const FHUICRSyncPeerRuntimeState& Peer) const;
+	void WriteSessionHeader(FArchive& Writer, const FHUICRSyncPeerRuntimeState& Peer, bool bScopeToDemoScene = true) const;
+	static constexpr uint32 DemoScopeMagic = 0x48554445; // HUDE
+	static constexpr uint32 DemoControlMagic = 0x48554454; // HUDT
+	enum class EDemoControl : uint8 { State, Loaded, Request };
+	EHUICRDemoScene TargetDemoScene = EHUICRDemoScene::None;
+	EHUICRDemoScene OpeningDemoScene = EHUICRDemoScene::None;
+	int32 DemoRevision = 0;
+	bool bOpeningDemoScene = false;
+	bool bDemoTravelNeeded = false;
+	double NextDemoAnnouncement = 0;
+	double LastDemoRequest = -100;
+	EHUICRDemoScene RequestedDemoScene = EHUICRDemoScene::None;
+	double DemoRequestDeadline = 0;
+	void ReceiveDemoControl(FHUICRSyncPeerRuntimeState& Peer, FArchive& Reader);
+	bool SendDemoControl(const FHUICRSyncPeerRuntimeState& Peer, EDemoControl Kind, EHUICRDemoScene Destination);
+	void TickDemoTravel();
+	void ClearDemoWorldState();
+	void ResetDemoConnection();
+	bool IsPeerInDemoWorld(const FHUICRSyncPeerRuntimeState& Peer) const;
 	void TickPresence();
 	void SendPresence(const FHUICRSyncPeerRuntimeState& Peer, bool bLeaving);
 	void RemoveParticipant(const FString& PeerId);

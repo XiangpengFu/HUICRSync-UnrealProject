@@ -16,6 +16,10 @@ AHUICRSyncHMDManagerBase::AHUICRSyncHMDManagerBase()
 
 void AHUICRSyncHMDManagerBase::BeginPlay()
 {
+	if (UGameInstance* Instance = GetGameInstance())
+	{
+		if (auto* Sync = Instance->GetSubsystem<UHUICRSyncSubsystem>()) { Sync->PrepareDemoHMDManager(*this); }
+	}
 	Super::BeginPlay();
 
 	if (SyncSubsystem)
@@ -115,6 +119,12 @@ bool AHUICRSyncHMDManagerBase::ConnectToPC(const FString& PCIpAddress, int32 Tar
 		return false;
 	}
 
+	if (SyncSubsystem->IsLoadingDemoScene() && SyncSubsystem->bConnectionState)
+	{
+		RemoteIpAddress = SyncSubsystem->RemoteIpAddress;
+		RemoteSyncPort = SyncSubsystem->RemoteSyncPort;
+		return true;
+	}
 	if (SyncSubsystem->Role == EHUICRSyncRole::HMD && SyncSubsystem->bConnectionState &&
 		SyncSubsystem->LocalSyncPort == LocalSyncPort && SyncSubsystem->RemoteSyncPort == TargetPCSyncPort &&
 		SyncSubsystem->RemoteIpAddress == PCIpAddress)
@@ -299,19 +309,16 @@ void AHUICRSyncHMDManagerBase::RestoreRegisteredScreenIDsAndCalibration()
 		Screen->InitScreen(CalibrationSaveGame);
 	}
 
-	ManipulatedTargetScreen = nullptr;
+	AHUICRSyncScreen* PreferredScreen = RegisteredScreens.IsEmpty() ? nullptr : RegisteredScreens[0];
 	for (AHUICRSyncScreen* Screen : RegisteredScreens)
 	{
 		if (Screen->ScreenID == 0)
 		{
-			ManipulatedTargetScreen = Screen;
+			PreferredScreen = Screen;
 			break;
 		}
 	}
-	if (!IsValid(ManipulatedTargetScreen) && RegisteredScreens.Num() > 0)
-	{
-		ManipulatedTargetScreen = RegisteredScreens[0];
-	}
+	SetManipulatedScreen(PreferredScreen);
 
 	SelectCalibrator();
 }
@@ -427,6 +434,10 @@ bool AHUICRSyncHMDManagerBase::LoadCalibrationData()
 		if (IsValid(Calibrator))
 		{
 			Calibrator->InitCalibrator(CalibrationSaveGame);
+			if (CalibrationTurnScale.IsSet())
+			{
+				Calibrator->SetActorScale3D(CalibrationTurnScale.GetValue());
+			}
 		}
 	}
 
@@ -557,7 +568,7 @@ void AHUICRSyncHMDManagerBase::RegisterScreen(AHUICRSyncScreen* Screen)
 
 	if (!IsValid(ManipulatedTargetScreen) || Screen->ScreenID == 0)
 	{
-		ManipulatedTargetScreen = Screen;
+		SetManipulatedScreen(Screen);
 	}
 }
 
@@ -573,6 +584,10 @@ void AHUICRSyncHMDManagerBase::RegisterCalibrator(AHUICRSyncCalibrator_HMD* Cali
 	if (CalibrationSaveGame)
 	{
 		Calibrator->InitCalibrator(CalibrationSaveGame);
+	}
+	if (CalibrationTurnScale.IsSet())
+	{
+		Calibrator->SetActorScale3D(CalibrationTurnScale.GetValue());
 	}
 
 	if (!IsValid(ManipulatedTargetCalibrator) || Calibrator->GetEffectiveCalibratorID() == 0)
@@ -618,7 +633,7 @@ void AHUICRSyncHMDManagerBase::RegisterCalibrationActorsInWorld()
 	});
 	if (!RegisteredScreens.Contains(ManipulatedTargetScreen))
 	{
-		ManipulatedTargetScreen = nullptr;
+		SetManipulatedScreen(nullptr);
 	}
 	if (!RegisteredCalibrators.Contains(ManipulatedTargetCalibrator))
 	{
@@ -659,7 +674,7 @@ void AHUICRSyncHMDManagerBase::RegisterCalibrationActorsInWorld()
 
 	if (!IsValid(ManipulatedTargetScreen) && RegisteredScreens.Num() > 0)
 	{
-		ManipulatedTargetScreen = RegisteredScreens[0];
+		SetManipulatedScreen(RegisteredScreens[0]);
 	}
 
 	if (!IsValid(ManipulatedTargetCalibrator))
@@ -874,8 +889,16 @@ AHUICRSyncScreen* AHUICRSyncHMDManagerBase::FindUniqueMainScreen() const
 	return Main;
 }
 
-void AHUICRSyncHMDManagerBase::BeginLocalCalibrationTurn(const TMap<int32, bool>& SavedScreenControls)
+void AHUICRSyncHMDManagerBase::BeginLocalCalibrationTurn(const TMap<int32, bool>& SavedScreenControls, const FVector& HostCalibratorScale)
 {
+	const auto* MainCalibrator = FindRegisteredCalibratorByID(0);
+	PreCalibrationCalibratorScale = MainCalibrator ? MainCalibrator->GetActorScale3D() :
+		(CalibrationSaveGame ? CalibrationSaveGame->HUIScale : FVector::OneVector);
+	CalibrationTurnScale = PreCalibrationCalibratorScale;
+	if (HostCalibratorScale.GetAbsMin() > UE_SMALL_NUMBER)
+	{
+		SetLocalCalibratorScale(HostCalibratorScale);
+	}
 	PreCalibrationTransform = SyncSubsystem->PCToHMDTransform;
 	PreCalibrationInverse = SyncSubsystem->HMDToPCTransform;
 	PreCalibrationGuestActorMapping = SyncSubsystem->GetGuestActorMapping();
@@ -907,6 +930,10 @@ void AHUICRSyncHMDManagerBase::EndLocalCalibrationTurn(bool bAccepted)
 		if (CalibrationSaveGame)
 		{
 			CalibrationSaveGame->AppliedLayoutId = PendingAppliedLayoutId;
+			if (CalibrationTurnScale.IsSet())
+			{
+				CalibrationSaveGame->HUIScale = CalibrationTurnScale.GetValue();
+			}
 			CalibrationSaveGame->GuestScreenTransforms = PendingGuestScreens;
 			CalibrationSaveGame->bUsesGuestScreenLayout = bPendingGuestLayout;
 			CalibrationSaveGame->bUsedCalibratorScaleForHost = !bPendingGuestLayout;
@@ -919,6 +946,7 @@ void AHUICRSyncHMDManagerBase::EndLocalCalibrationTurn(bool bAccepted)
 	}
 	else
 	{
+		SetLocalCalibratorScale(PreCalibrationCalibratorScale);
 		SyncSubsystem->SetLocalCalibrationMapping(PreCalibrationTransform, PreCalibrationInverse,
 			PreCalibrationGuestActorMapping);
 		bHasLocalCalibrationReference = bHadLocalCalibrationReference;
@@ -940,6 +968,7 @@ void AHUICRSyncHMDManagerBase::EndLocalCalibrationTurn(bool bAccepted)
 			}
 		}
 	}
+	CalibrationTurnScale.Reset();
 	bAppliedCurrentTurn = false;
 	PreCalibrationScreens.Reset();
 	NewScreensThisTurn.Reset();
@@ -972,7 +1001,7 @@ bool AHUICRSyncHMDManagerBase::FinishCalibrationTurn()
 	}
 	else
 	{
-		LocalReference.SetScale3D(CalibrationSaveGame ? CalibrationSaveGame->HUIScale : FVector::OneVector);
+		LocalReference.SetScale3D(CalibrationTurnScale.Get(CalibrationSaveGame ? CalibrationSaveGame->HUIScale : FVector::OneVector));
 	}
 	if (!LocalReference.IsValid() || LocalReference.GetScale3D().GetAbsMin() <= UE_SMALL_NUMBER)
 	{
@@ -1059,7 +1088,11 @@ bool AHUICRSyncHMDManagerBase::ApplyCalibrationLayout(const FHUICRSyncCalibratio
 	}
 	FTransform LocalReference = SubmittedMainReference;
 	const FTransform PCReference = Layout.GetMainReferenceForTurn(bHostTurn);
-	const FVector GuestScaleRatio = bHostTurn ? FVector::OneVector : LocalReference.GetScale3D() / PCCalibratorScale;
+	// The PC snapshots this value on the first Stop request. A later Host commit can
+	// arrive before the reply or a retry without changing this headset's chosen layout.
+	const FVector GuestCalibratorScale = Layout.HostHMDCalibratorScale.GetAbsMin() > UE_SMALL_NUMBER ?
+		Layout.HostHMDCalibratorScale : LocalReference.GetScale3D();
+	const FVector GuestScaleRatio = bHostTurn ? FVector::OneVector : GuestCalibratorScale / PCCalibratorScale;
 	if (!bHostTurn)
 	{
 		// Convert screen offsets in the main screen's axes so rotation and non-uniform scale stay separate.
@@ -1113,6 +1146,7 @@ bool AHUICRSyncHMDManagerBase::ApplyCalibrationLayout(const FHUICRSyncCalibratio
 		ActorMapping.PCMain = PCReference;
 		ActorMapping.HMDMain = LocalReference;
 		ActorMapping.ScaleRatio = GuestScaleRatio;
+		SetLocalCalibratorScale(GuestCalibratorScale);
 	}
 	SyncSubsystem->SetLocalCalibrationMapping(ToHMD, LocalReference.Inverse() * PCReference, ActorMapping);
 	Main->SetActorTransform(SubmittedMainScreenTransform);
@@ -1336,12 +1370,30 @@ bool AHUICRSyncHMDManagerBase::SendSelectedScreenID(int32 ScreenID)
 	return bQueuedCommand;
 }
 
+void AHUICRSyncHMDManagerBase::SetManipulatedScreen(AHUICRSyncScreen* Screen)
+{
+	if (ManipulatedTargetScreen != Screen)
+	{
+		ManipulatedTargetScreen = Screen;
+		if (SyncSubsystem)
+		{
+			SyncSubsystem->OnCalibrationUIStateChanged.Broadcast();
+		}
+	}
+}
+
+bool AHUICRSyncHMDManagerBase::CanEditSelectedScreenPose() const
+{
+	return IsValid(ManipulatedTargetScreen) &&
+		(!SyncSubsystem || SyncSubsystem->CanEditCalibrationScreenPose(ManipulatedTargetScreen->ScreenID));
+}
+
 void AHUICRSyncHMDManagerBase::SelectScreen(AHUICRSyncScreen* SelectedScreen)
 {
 	if (IsValid(SelectedScreen))
 	{
-		ManipulatedTargetScreen = SelectedScreen;
 		RegisteredScreens.AddUnique(SelectedScreen);
+		SetManipulatedScreen(SelectedScreen);
 		if (SyncSubsystem && SyncSubsystem->UsesManagedCalibration())
 		{
 			SyncSubsystem->RequestCalibrationPreview(SelectedScreen->ScreenID);
@@ -1355,11 +1407,7 @@ bool AHUICRSyncHMDManagerBase::SelectScreenByID(int32 ScreenID)
 	{
 		if (IsValid(Screen) && Screen->ScreenID == ScreenID)
 		{
-			ManipulatedTargetScreen = Screen;
-			if (SyncSubsystem && SyncSubsystem->UsesManagedCalibration())
-			{
-				SyncSubsystem->RequestCalibrationPreview(ScreenID);
-			}
+			SelectScreen(Screen);
 			return true;
 		}
 	}
@@ -1400,7 +1448,7 @@ bool AHUICRSyncHMDManagerBase::SelectCalibratorByID(int32 CalibratorID)
 
 void AHUICRSyncHMDManagerBase::MoveScreen(FVector DeltaVector)
 {
-	if (IsValid(ManipulatedTargetScreen))
+	if (CanEditSelectedScreenPose())
 	{
 		ManipulatedTargetScreen->AddActorLocalOffset(DeltaVector * ManipulateAmplitude);
 	}
@@ -1408,7 +1456,7 @@ void AHUICRSyncHMDManagerBase::MoveScreen(FVector DeltaVector)
 
 void AHUICRSyncHMDManagerBase::RotateScreen(FRotator DeltaRotator)
 {
-	if (IsValid(ManipulatedTargetScreen))
+	if (CanEditSelectedScreenPose())
 	{
 		ManipulatedTargetScreen->AddActorLocalRotation(DeltaRotator * ManipulateAmplitude);
 	}
@@ -1416,38 +1464,49 @@ void AHUICRSyncHMDManagerBase::RotateScreen(FRotator DeltaRotator)
 
 void AHUICRSyncHMDManagerBase::ScaleScreen(FVector DeltaVector)
 {
-	if (IsValid(ManipulatedTargetScreen))
+	if (IsValid(ManipulatedTargetScreen) && (!SyncSubsystem || SyncSubsystem->CanEditCalibrationScreenSize()))
 	{
 		ManipulatedTargetScreen->SetActorScale3D(
 			(ManipulatedTargetScreen->GetActorScale3D() * 100.0 + DeltaVector * ManipulateAmplitude) / 100.0);
 	}
 }
 
-void AHUICRSyncHMDManagerBase::ScaleCalibrator(FVector DeltaVector)
+bool AHUICRSyncHMDManagerBase::CanEditCalibratorScale() const
 {
-	if (!IsValid(ManipulatedTargetCalibrator))
-	{
-		return;
-	}
+	return !SyncSubsystem || SyncSubsystem->CanEditCalibrationScreenSize();
+}
 
-	const FVector NewScale = ManipulatedTargetCalibrator->GetActorScale3D() + DeltaVector * ManipulateAmplitude;
+void AHUICRSyncHMDManagerBase::SetLocalCalibratorScale(const FVector& NewScale)
+{
 	for (AHUICRSyncCalibrator_HMD* Calibrator : RegisteredCalibrators)
 	{
-		if (IsValid(Calibrator))
+		if (IsValid(Calibrator) && !Calibrator->GetActorScale3D().Equals(NewScale))
 		{
 			Calibrator->SetActorScale3D(NewScale);
 		}
 	}
 
-	if (CalibrationSaveGame)
+	if (CalibrationTurnScale.IsSet())
+	{
+		CalibrationTurnScale = NewScale;
+	}
+	else if (CalibrationSaveGame)
 	{
 		CalibrationSaveGame->HUIScale = NewScale;
 	}
 }
 
+void AHUICRSyncHMDManagerBase::ScaleCalibrator(FVector DeltaVector)
+{
+	if (CanEditCalibratorScale() && IsValid(ManipulatedTargetCalibrator))
+	{
+		SetLocalCalibratorScale(ManipulatedTargetCalibrator->GetActorScale3D() + DeltaVector * ManipulateAmplitude);
+	}
+}
+
 void AHUICRSyncHMDManagerBase::ResetScreenPosition()
 {
-	if (IsValid(ManipulatedTargetScreen))
+	if (CanEditSelectedScreenPose())
 	{
 		ManipulatedTargetScreen->SetActorLocation(ManipulatedTargetScreen->InitialTransform.GetLocation());
 	}
@@ -1455,7 +1514,7 @@ void AHUICRSyncHMDManagerBase::ResetScreenPosition()
 
 void AHUICRSyncHMDManagerBase::ResetScreenRotation()
 {
-	if (IsValid(ManipulatedTargetScreen))
+	if (CanEditSelectedScreenPose())
 	{
 		ManipulatedTargetScreen->SetActorRotation(ManipulatedTargetScreen->InitialTransform.Rotator());
 	}
@@ -1463,17 +1522,9 @@ void AHUICRSyncHMDManagerBase::ResetScreenRotation()
 
 void AHUICRSyncHMDManagerBase::ResetCalibratorScale()
 {
-	for (AHUICRSyncCalibrator_HMD* Calibrator : RegisteredCalibrators)
+	if (CanEditCalibratorScale())
 	{
-		if (IsValid(Calibrator))
-		{
-			Calibrator->SetActorScale3D(FVector::OneVector);
-		}
-	}
-
-	if (CalibrationSaveGame)
-	{
-		CalibrationSaveGame->HUIScale = FVector::OneVector;
+		SetLocalCalibratorScale(FVector::OneVector);
 	}
 }
 

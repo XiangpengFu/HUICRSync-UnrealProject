@@ -24,22 +24,35 @@ AHUICRSyncScreen::AHUICRSyncScreen()
 
 void AHUICRSyncScreen::ChangeScreenID(int32 NewScreenID)
 {
+	const bool bChanged = ScreenID != NewScreenID;
 	ScreenID = NewScreenID;
 
 	if (TextComponent)
 	{
 		TextComponent->SetText(FText::AsNumber(ScreenID));
 	}
+	if (bChanged && SyncSubsystem)
+	{
+		SyncSubsystem->OnCalibrationUIStateChanged.Broadcast();
+	}
 }
 
 void AHUICRSyncScreen::ChangeScreenScaleY(float ScaleY)
 {
+	if (SyncSubsystem && !SyncSubsystem->CanEditCalibrationScreenSize())
+	{
+		return;
+	}
 	const FVector CurrentScale = GetActorScale3D();
 	SetActorScale3D(FVector(CurrentScale.X, ScaleY, CurrentScale.Z));
 }
 
 void AHUICRSyncScreen::ChangeScreenScaleZ(float ScaleZ)
 {
+	if (SyncSubsystem && !SyncSubsystem->CanEditCalibrationScreenSize())
+	{
+		return;
+	}
 	const FVector CurrentScale = GetActorScale3D();
 	SetActorScale3D(FVector(CurrentScale.X, CurrentScale.Y, ScaleZ));
 }
@@ -251,6 +264,16 @@ void AHUICRSyncScreen::BeginPlay()
 	if (SyncSubsystem)
 	{
 		SyncSubsystem->OnCalibrationStateChanged.AddDynamic(this, &AHUICRSyncScreen::HandleCalibrationStateChanged);
+		// The desktop target can run without Meta ISDK. Only authored screens with its grab component need this restriction.
+		if (UClass* GrabClass = FindObject<UClass>(nullptr, TEXT("/Script/OculusInteraction.IsdkGrabTransformerComponent")))
+		{
+			GrabComponent = GetComponentByClass(GrabClass);
+			if (GrabComponent.IsValid())
+			{
+				SyncSubsystem->OnCalibrationUIStateChanged.AddDynamic(this, &ThisClass::RefreshGrabPermissions);
+				RefreshGrabPermissions();
+			}
+		}
 	}
 
 	ChangeScreenID(ScreenID);
@@ -265,9 +288,55 @@ void AHUICRSyncScreen::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (SyncSubsystem)
 	{
 		SyncSubsystem->OnCalibrationStateChanged.RemoveDynamic(this, &AHUICRSyncScreen::HandleCalibrationStateChanged);
+		SyncSubsystem->OnCalibrationUIStateChanged.RemoveDynamic(this, &ThisClass::RefreshGrabPermissions);
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void AHUICRSyncScreen::RefreshGrabPermissions()
+{
+	UActorComponent* Grab = GrabComponent.Get();
+	if (!Grab || !SyncSubsystem)
+	{
+		return;
+	}
+	const bool bAllowSingle = SyncSubsystem->CanEditCalibrationScreenPose(ScreenID);
+	const bool bAllowMulti = SyncSubsystem->CanEditCalibrationScreenSize();
+	const bool bOverride = !bAllowSingle || !bAllowMulti;
+	if (!bOverride && !bGrabPermissionsOverridden)
+	{
+		return;
+	}
+
+	// Use ISDK's setters to restart any grab already in progress. Ray select and screen ID assignment stay available.
+	auto Apply = [&](FName PropertyName, FName SetterName, bool bAllow, TObjectPtr<UObject>& Original)
+	{
+		const auto* Property = FindFProperty<FObjectPropertyBase>(Grab->GetClass(), PropertyName);
+		UFunction* Setter = Grab->FindFunction(SetterName);
+		if (!Property || !Setter)
+		{
+			return;
+		}
+		UObject* Current = Property->GetObjectPropertyValue_InContainer(Grab);
+		if (!bGrabPermissionsOverridden)
+		{
+			Original = Current;
+		}
+		UObject* Desired = bAllow ? Original.Get() : nullptr;
+		if (Current != Desired)
+		{
+			Grab->ProcessEvent(Setter, &Desired);
+		}
+	};
+	Apply(TEXT("SingleGrabTransformerObject"), TEXT("SetSingleGrabTransformerObject"), bAllowSingle, OriginalSingleGrabTransformer);
+	Apply(TEXT("MultiGrabTransformerObject"), TEXT("SetMultiGrabTransformerObject"), bAllowMulti, OriginalMultiGrabTransformer);
+	bGrabPermissionsOverridden = bOverride;
+	if (!bOverride)
+	{
+		OriginalSingleGrabTransformer = nullptr;
+		OriginalMultiGrabTransformer = nullptr;
+	}
 }
 
 void AHUICRSyncScreen::HandleCalibrationStateChanged(bool bNewCalibrationState)

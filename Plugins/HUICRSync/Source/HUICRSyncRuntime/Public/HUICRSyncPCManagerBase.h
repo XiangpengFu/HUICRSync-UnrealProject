@@ -72,7 +72,7 @@ public:
 	TSubclassOf<AHUICRSyncCalibrator_PC> PCCalibratorClass;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUICR Sync|Calibration")
-	FVector PCCalibratorScale = FVector::OneVector;
+	FVector PCCalibratorScale = FVector(5.0);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUICR Sync|Calibration")
 	float PCCalibrationReferenceSendInterval = 0.1f;
 
@@ -221,6 +221,9 @@ protected:
 	void OnParticipantsChanged();
 
 	virtual void BeginPlay() override;
+#if HUICR_WITH_NDISPLAY
+	void OnDisplaySceneStarted();
+#endif
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void HandleNetDataReceived() override;
 

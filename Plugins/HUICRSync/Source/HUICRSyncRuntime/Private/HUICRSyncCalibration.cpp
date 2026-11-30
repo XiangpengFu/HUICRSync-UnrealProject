@@ -3,6 +3,7 @@
 #include "Components/PrimitiveComponent.h"
 #include "Engine/GameInstance.h"
 #include "HUICRSyncActor.h"
+#include "HUICRSyncCalibrationSaveGame.h"
 #include "HUICRSyncHMDManagerBase.h"
 #include "HUICRSyncPCManagerBase.h"
 #include "HUICRSyncSpaceSetupSubsystem.h"
@@ -39,7 +40,7 @@ FHUICRSyncCommandArg String(const FString& Value)
 	return Arg;
 }
 
-FString EncodeLayout(FHUICRSyncCalibrationLayout Layout)
+FString EncodeLayout(FHUICRSyncCalibrationLayout Layout, bool bIncludeHostScale = false)
 {
 	TArray<uint8> Bytes;
 	FMemoryWriter Writer(Bytes);
@@ -49,6 +50,10 @@ FString EncodeLayout(FHUICRSyncCalibrationLayout Layout)
 	{
 		uint8 bEdited = Layout.EditedScreenIds.Contains(Screen.ScreenID);
 		Writer << Screen << Screen.InitialTransform << bEdited;
+	}
+	if (bIncludeHostScale)
+	{
+		Writer << Layout.HostHMDCalibratorScale;
 	}
 	return FBase64::Encode(Bytes);
 }
@@ -85,12 +90,21 @@ bool DecodeLayout(const FString& Encoded, FHUICRSyncCalibrationLayout& Layout)
 		}
 		Layout.Screens.Add(Screen);
 	}
+	if (!Reader.AtEnd())
+	{
+		Reader << Layout.HostHMDCalibratorScale;
+		if (Reader.IsError() || Layout.HostHMDCalibratorScale.ContainsNaN())
+		{
+			return false;
+		}
+	}
 	return Reader.AtEnd();
 }
 
 bool IsSameScreenLayout(const FHUICRSyncCalibrationLayout& A, const FHUICRSyncCalibrationLayout& B)
 {
 	return A.Id.IsValid() && A.Screens.Num() == B.Screens.Num() && A.MainReference.Equals(B.MainReference) &&
+		A.HostHMDCalibratorScale.Equals(B.HostHMDCalibratorScale) &&
 		!A.Screens.ContainsByPredicate([&B](const FHUICRSyncScreenPayload& Entry)
 		{
 			return !B.Screens.ContainsByPredicate([&Entry](const FHUICRSyncScreenPayload& Other)
@@ -120,6 +134,23 @@ void UHUICRSyncSubsystem::RegisterCalibrationManager(AHUICRSyncPCManagerBase* Ma
 void UHUICRSyncSubsystem::RegisterCalibrationManager(AHUICRSyncHMDManagerBase* Manager)
 {
 	CalibrationHMD = Manager;
+	OnCalibrationUIStateChanged.Broadcast();
+}
+
+AHUICRSyncHMDManagerBase* UHUICRSyncSubsystem::GetCalibrationHMDManager() const
+{
+	return CalibrationHMD.Get();
+}
+
+bool UHUICRSyncSubsystem::CanEditCalibrationScreenPose(int32 ScreenID) const
+{
+	return !UsesManagedCalibration() ||
+		(bIsLocalHMDCalibrating && !bWaitingForCalibrationResult && (bCanEditPCScreenLayout || ScreenID == 0));
+}
+
+bool UHUICRSyncSubsystem::CanEditCalibrationScreenSize() const
+{
+	return !UsesManagedCalibration() || (bCanEditPCScreenLayout && !bWaitingForCalibrationResult);
 }
 
 bool UHUICRSyncSubsystem::CanStartLocalCalibration() const
@@ -193,7 +224,13 @@ void UHUICRSyncSubsystem::RestoreLocalCalibrationId(const FGuid& LayoutId)
 		FHUICRSyncCalibrationLayout Restored;
 		Restored.Id = LayoutId;
 		Restored.MainReference = HMDToPCTransform;
-		SendReliableCommand(Restore, {String(EncodeLayout(Restored))});
+		const auto* Save = CalibrationHMD.IsValid() ? CalibrationHMD->CalibrationSaveGame : nullptr;
+		const bool bHasLocalScale = bRemoteSupportsHostCalibratorScale && Save && Save->AppliedLayoutId == LayoutId;
+		if (bHasLocalScale)
+		{
+			Restored.HostHMDCalibratorScale = Save->HUIScale;
+		}
+		SendReliableCommand(Restore, {String(EncodeLayout(Restored, bHasLocalScale)), Integer(bHasLocalScale && Save->bUsedCalibratorScaleForHost)});
 	}
 }
 
@@ -270,6 +307,25 @@ bool UHUICRSyncSubsystem::HandleCalibrationCommand(FHUICRSyncPeerRuntimeState& P
 		FHUICRSyncCalibrationLayout Restored;
 		if (DecodeLayout(Args[0].StringValue, Restored) && Restored.Id.IsValid() && Restored.Id == CommittedCalibration.Id)
 		{
+			if (Peer.bSupportsHostCalibratorScale && ParticipantId != HostParticipantId && CommittedCalibration.HostHMDCalibratorScale.IsZero())
+			{
+				return true; // The matching Host can recover the ruler from its pre-upgrade save.
+			}
+			const FVector LocalScale = Restored.HostHMDCalibratorScale;
+			if (LocalScale.GetAbsMin() > UE_SMALL_NUMBER)
+			{
+				if (CommittedCalibration.HostHMDCalibratorScale.IsZero() && ParticipantId == HostParticipantId && IsInt(1) && Args[1].IntValue == 1)
+				{
+					// An old PC save lacked the Host's ruler. Recover it from its matching Host save.
+					CommittedCalibration.HostHMDCalibratorScale = LocalScale;
+					CalibrationPC->SaveCommittedCalibration(CommittedCalibration, bMotionParallaxState);
+				}
+				else if (!CommittedCalibration.HostHMDCalibratorScale.IsZero() &&
+					!LocalScale.Equals(CommittedCalibration.HostHMDCalibratorScale))
+				{
+					return true; // The old mapping used a different ruler. It needs a new local alignment.
+				}
+			}
 			Peer.AppliedLayout = Restored.Id;
 			Peer.HMDToPC = Restored.MainReference;
 			Peer.bHasCalibrated = true;
@@ -322,6 +378,7 @@ bool UHUICRSyncSubsystem::HandleCalibrationCommand(FHUICRSyncPeerRuntimeState& P
 	{
 		const FString Recipient = Peer.Info.PeerId;
 		const int32 Round = Turn->Round;
+		const bool bIncludeHostScale = Peer.bSupportsHostCalibratorScale;
 		if (!Turn->SubmittedLayout.Id.IsValid())
 		{
 			FHUICRSyncCalibrationLayout Measurements;
@@ -360,7 +417,7 @@ bool UHUICRSyncSubsystem::HandleCalibrationCommand(FHUICRSyncPeerRuntimeState& P
 				Turn->SubmittedLayout.GetMainReferenceForTurn(bHostTurn);
 		}
 		Turn->ReplyDeadline = FPlatformTime::Seconds() + 12.0;
-		const FString Encoded = EncodeLayout(Turn->SubmittedLayout);
+		const FString Encoded = EncodeLayout(Turn->SubmittedLayout, bIncludeHostScale);
 		if (Encoded.Len() + 256 > MaxPacketBytes ||
 			!SendReliableCommandToPeer(Recipient, CalibrationResult, {Integer(Round), String(Encoded)}))
 		{
@@ -403,8 +460,10 @@ bool UHUICRSyncSubsystem::HandleCalibrationCommand(FHUICRSyncPeerRuntimeState& P
 void UHUICRSyncSubsystem::TryGrantCalibrationTurn(int32 ParticipantId)
 {
 	const bool bHostTurn = ParticipantId == HostParticipantId;
+	const FHUICRSyncPeerRuntimeState* Requester = FindCalibrationParticipant(ParticipantId);
 	if (!CalibrationPC.IsValid() || CalibrationTurns.Contains(ParticipantId) ||
-		bHostCalibrationActive || (!bHostTurn && !CommittedCalibration.Id.IsValid()))
+		bHostCalibrationActive || (!bHostTurn && (!CommittedCalibration.Id.IsValid() ||
+			(Requester && Requester->bSupportsHostCalibratorScale && CommittedCalibration.HostHMDCalibratorScale.IsZero()))))
 	{
 		return;
 	}
@@ -574,6 +633,10 @@ void UHUICRSyncSubsystem::WriteCalibrationStatus(FArchive& Writer, int32 Recipie
 		uint8 bControlsPC = SavedScreen && SavedScreen->bRemoteControlsLocalScreen;
 		Writer << ScreenId << bControlsPC;
 	}
+	if (Peer && Peer->bSupportsHostCalibratorScale)
+	{
+		Writer << CommittedCalibration.HostHMDCalibratorScale;
+	}
 }
 
 void UHUICRSyncSubsystem::ReadCalibrationStatus(FArchive& Reader)
@@ -594,13 +657,14 @@ void UHUICRSyncSubsystem::ReadCalibrationStatus(FArchive& Reader)
 	int32 ScreenCount = 0;
 	Reader << ScreenCount;
 	if (Reader.IsError() || Revision <= CalibrationRevision || ScreenCount < 0 || ScreenCount > 48 ||
-		Reader.TotalSize() - Reader.Tell() != ScreenCount * HUICRSyncCalibrationProtocol::ScreenStatusBytes)
+		Reader.TotalSize() - Reader.Tell() < ScreenCount * HUICRSyncCalibrationProtocol::ScreenStatusBytes)
 	{
 		return;
 	}
-	CalibrationScreenIds.SetNumUninitialized(ScreenCount);
+	TArray<int32> ScreenIds;
+	ScreenIds.SetNumUninitialized(ScreenCount);
 	TMap<int32, bool> SavedScreenControls;
-	for (int32& ScreenId : CalibrationScreenIds)
+	for (int32& ScreenId : ScreenIds)
 	{
 		uint8 bControlsPC = 0;
 		Reader << ScreenId << bControlsPC;
@@ -609,6 +673,20 @@ void UHUICRSyncSubsystem::ReadCalibrationStatus(FArchive& Reader)
 			SavedScreenControls.Add(ScreenId, bControlsPC != 0);
 		}
 	}
+	FVector HostScale = FVector::ZeroVector;
+	const bool bHasScaleMetadata = !Reader.AtEnd();
+	if (bHasScaleMetadata)
+	{
+		Reader << HostScale;
+		if (Reader.IsError() || !Reader.AtEnd() || HostScale.ContainsNaN())
+		{
+			return;
+		}
+	}
+	CalibrationScreenIds = MoveTemp(ScreenIds);
+	bRemoteSupportsHostCalibratorScale = bHasScaleMetadata;
+	const bool bHadHostScale = bRemoteHasHostCalibratorScale;
+	bRemoteHasHostCalibratorScale = HostScale.GetAbsMin() > UE_SMALL_NUMBER;
 	const bool bFirstStatus = !bManagedCalibration;
 	const bool bOfflineMenuWasOpen = bFirstStatus && bCalibrationState;
 	const bool bWasCalibrating = bIsLocalHMDCalibrating;
@@ -627,8 +705,13 @@ void UHUICRSyncSubsystem::ReadCalibrationStatus(FArchive& Reader)
 	bCanEditPCScreenLayout = bIsLocalHMDCalibrating && bLocalCanEdit;
 	bCanEditGameMotionParallax = bIsLocalHMDHost;
 	bCanStartCalibration = !bIsLocalHMDCalibrating &&
-		!bHostActive && (bIsLocalHMDHost || LayoutId.IsValid());
+		!bHostActive && (bIsLocalHMDHost || (LayoutId.IsValid() && (!bHasScaleMetadata || bRemoteHasHostCalibratorScale)));
 	bLayoutUpdatedSinceMyCalibration = LocalAppliedLayoutId.IsValid() && LayoutId.IsValid() && LayoutId != LocalAppliedLayoutId;
+	if (!bCalibrated && LocalAppliedLayoutId.IsValid() && LayoutId == LocalAppliedLayoutId && HostScale.GetAbsMin() > UE_SMALL_NUMBER &&
+		CalibrationHMD.IsValid() && CalibrationHMD->CalibrationSaveGame && !CalibrationHMD->CalibrationSaveGame->HUIScale.Equals(HostScale))
+	{
+		bLayoutUpdatedSinceMyCalibration = true;
+	}
 	if (!bIsLocalHMDCalibrating && LayoutId.IsValid() && LayoutId == LocalAppliedLayoutId && CalibrationHMD.IsValid())
 	{
 		CalibrationHMD->RestoreGuestActorMapping(PCMainReference);
@@ -660,11 +743,16 @@ void UHUICRSyncSubsystem::ReadCalibrationStatus(FArchive& Reader)
 			}
 			if (bIsLocalHMDCalibrating)
 			{
-				CalibrationHMD->BeginLocalCalibrationTurn(SavedScreenControls);
+				CalibrationHMD->BeginLocalCalibrationTurn(SavedScreenControls, HostScale);
 			}
 		}
 		bCalibrationState = bIsLocalHMDCalibrating;
 		OnCalibrationStateChanged.Broadcast(bCalibrationState);
+	}
+	else if (bIsLocalHMDCalibrating && !bCanEditPCScreenLayout && !bWaitingForCalibrationResult && !PendingLocalLayoutId.IsValid() && CalibrationHMD.IsValid() &&
+		HostScale.GetAbsMin() > UE_SMALL_NUMBER)
+	{
+		CalibrationHMD->SetLocalCalibratorScale(HostScale);
 	}
 	if (bFirstStatus)
 	{
@@ -676,6 +764,11 @@ void UHUICRSyncSubsystem::ReadCalibrationStatus(FArchive& Reader)
 		{
 			RequestCalibrationTurn();
 		}
+	}
+	else if (!bIsLocalHMDHost && !bHadHostScale && bRemoteHasHostCalibratorScale && !bCalibrated &&
+		!bIsLocalHMDCalibrating && LocalAppliedLayoutId.IsValid() && LayoutId == LocalAppliedLayoutId && !bLayoutUpdatedSinceMyCalibration)
+	{
+		RestoreLocalCalibrationId(LocalAppliedLayoutId);
 	}
 	if (bParallaxChanged)
 	{
@@ -745,6 +838,8 @@ void UHUICRSyncSubsystem::ResetCalibrationSession()
 	bHostCalibrationActive = bWaitingForCalibrationResult = bLayoutUpdatedSinceMyCalibration = false;
 	bAwaitingFirstSpawn = bStartGameAfterCalibration = bHasStartedGame = false;
 	bPendingHostCalibrationReady = false;
+	bRemoteSupportsHostCalibratorScale = false;
+	bRemoteHasHostCalibratorScale = false;
 	bInitialCalibrationSceneReady = false;
 	ResetManagedSceneConnection();
 	CalibrationKnownHost = 0;

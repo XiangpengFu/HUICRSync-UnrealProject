@@ -85,6 +85,9 @@ public:
 	FTransform PCMainReference = FTransform::Identity;
 
 	UPROPERTY()
+	FVector HostHMDCalibratorScale = FVector::ZeroVector;
+
+	UPROPERTY()
 	bool bHasFixedGameViewpoint = false;
 
 	UPROPERTY()

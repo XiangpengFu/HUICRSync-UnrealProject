@@ -293,7 +293,7 @@ void UHUICRSyncSubsystem::TickManagedScene()
 	for (auto& Pair : Peers)
 	{
 		FHUICRSyncPeerRuntimeState& Peer = Pair.Value;
-		if (!Peer.Info.bConnected || !Peer.bHasCalibrated || CalibrationTurns.Contains(Peer.Info.ParticipantId))
+		if (!Peer.Info.bConnected || !IsPeerInDemoWorld(Peer) || !Peer.bHasCalibrated || CalibrationTurns.Contains(Peer.Info.ParticipantId))
 		{
 			continue;
 		}

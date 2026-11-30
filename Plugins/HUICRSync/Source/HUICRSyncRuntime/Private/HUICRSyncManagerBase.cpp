@@ -30,7 +30,8 @@ bool AHUICRSyncManagerBase::InitializeManager()
 		return false;
 	}
 
-	if (bConfigureSyncOnBeginPlay)
+	if (bConfigureSyncOnBeginPlay && !(SyncSubsystem->IsLoadingDemoScene() &&
+		SyncSubsystem->Role == LocalRole && SyncSubsystem->bConnectionState))
 	{
 		return SyncSubsystem->ConfigureSync(LocalRole, LocalSyncPort, RemoteSyncPort, RemoteIpAddress);
 	}

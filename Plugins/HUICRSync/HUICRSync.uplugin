@@ -20,12 +20,22 @@
 			"LoadingPhase": "Default"
 		},
 		{
+			"Name": "HUICRSyncDemos",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "HUICRSyncBlueprintNodes",
 			"Type": "UncookedOnly",
 			"LoadingPhase": "PreDefault"
 		}
 	],
 	"Plugins": [
+		{
+			"Name": "OculusInteraction",
+			"Enabled": true,
+			"PlatformAllowList": [ "Android" ]
+		},
 		{
 			"Name": "OculusXR",
 			"Enabled": true,

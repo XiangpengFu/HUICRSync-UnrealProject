@@ -13,6 +13,9 @@
 #if HUICR_WITH_NDISPLAY
 #include "Components/DisplayClusterCameraComponent.h"
 #include "DisplayClusterRootActor.h"
+#include "Game/IDisplayClusterGameManager.h"
+#include "IDisplayCluster.h"
+#include "IDisplayClusterCallbacks.h"
 #endif
 
 AHUICRSyncPCManagerBase::AHUICRSyncPCManagerBase()
@@ -26,11 +29,6 @@ void AHUICRSyncPCManagerBase::BeginPlay()
 {
 	Super::BeginPlay();
 
-	if (bInitializeNDisplayOnBeginPlay)
-	{
-		InitializeNDisplayScreens();
-	}
-
 	if (SyncSubsystem)
 	{
 		SyncSubsystem->OnCalibrationStateChanged.AddDynamic(this, &AHUICRSyncPCManagerBase::OnSubsystemCalibrationStateChanged);
@@ -38,12 +36,43 @@ void AHUICRSyncPCManagerBase::BeginPlay()
 		SyncSubsystem->OnSelectedScreenChanged.AddDynamic(this, &AHUICRSyncPCManagerBase::OnSubsystemSelectedScreenChanged);
 		SyncSubsystem->OnCommandReceived.AddDynamic(this, &AHUICRSyncPCManagerBase::OnSubsystemCommandReceived);
 		SyncSubsystem->OnParticipantsChanged.AddDynamic(this, &AHUICRSyncPCManagerBase::OnParticipantsChanged);
-		SyncSubsystem->RegisterCalibrationManager(this);
+	}
+#if HUICR_WITH_NDISPLAY
+	if (bInitializeNDisplayOnBeginPlay && IDisplayCluster::IsAvailable() &&
+		IDisplayCluster::Get().GetOperationMode() == EDisplayClusterOperationMode::Cluster)
+	{
+		// nDisplay can spawn the root selected by the launch configuration after the map's BeginPlay.
+		IDisplayCluster::Get().GetCallbacks().OnDisplayClusterStartScene().AddUObject(this, &ThisClass::OnDisplaySceneStarted);
+		OnDisplaySceneStarted();
+		return;
+	}
+#endif
+	if (bInitializeNDisplayOnBeginPlay) { InitializeNDisplayScreens(); }
+	if (SyncSubsystem) { SyncSubsystem->RegisterCalibrationManager(this); }
+}
+
+#if HUICR_WITH_NDISPLAY
+void AHUICRSyncPCManagerBase::OnDisplaySceneStarted()
+{
+	const IDisplayClusterGameManager* Game = IDisplayCluster::Get().GetGameMgr();
+	ADisplayClusterRootActor* Root = Game ? Game->GetRootActor() : nullptr;
+	if (IsValid(Root) && Root->GetWorld() == GetWorld())
+	{
+		IDisplayCluster::Get().GetCallbacks().OnDisplayClusterStartScene().RemoveAll(this);
+		if (Root != NDisplayActor || PCScreenBindings.IsEmpty()) { InitializeNDisplayScreens(); }
+		if (SyncSubsystem) { SyncSubsystem->RegisterCalibrationManager(this); }
 	}
 }
+#endif
 
 void AHUICRSyncPCManagerBase::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+#if HUICR_WITH_NDISPLAY
+	if (IDisplayCluster::IsAvailable())
+	{
+		IDisplayCluster::Get().GetCallbacks().OnDisplayClusterStartScene().RemoveAll(this);
+	}
+#endif
 	StopSendingPCCalibrationReference();
 
 	if (SyncSubsystem)
@@ -268,8 +297,12 @@ bool AHUICRSyncPCManagerBase::InitializeNDisplayScreens()
 		return false;
 	}
 
-	ADisplayClusterRootActor* DisplayClusterActor =
-		Cast<ADisplayClusterRootActor>(UGameplayStatics::GetActorOfClass(World, ADisplayClusterRootActor::StaticClass()));
+	const IDisplayClusterGameManager* Game = IDisplayCluster::IsAvailable() ? IDisplayCluster::Get().GetGameMgr() : nullptr;
+	ADisplayClusterRootActor* DisplayClusterActor = Game ? Game->GetRootActor() : nullptr;
+	if (!IsValid(DisplayClusterActor) || DisplayClusterActor->GetWorld() != World)
+	{
+		DisplayClusterActor = Cast<ADisplayClusterRootActor>(UGameplayStatics::GetActorOfClass(World, ADisplayClusterRootActor::StaticClass()));
+	}
 	NDisplayActor = DisplayClusterActor;
 	if (!DisplayClusterActor)
 	{
@@ -600,6 +633,10 @@ FTransform AHUICRSyncPCManagerBase::GetViewpointReference() const
 
 FString AHUICRSyncPCManagerBase::GetPCLayoutSaveSlot() const
 {
+	if (SyncSubsystem && SyncSubsystem->GetCurrentDemoScene() != EHUICRDemoScene::None)
+	{
+		return TEXT("HUICRSync_Demo_PCLayout");
+	}
 	const FString Map = GetWorld()->GetOutermost()->GetName();
 	const FString DisplayConfig = IsValid(NDisplayActor) ? NDisplayActor->GetClass()->GetPathName() : GetClass()->GetPathName();
 	return FString::Printf(TEXT("HUICRSync_PC_%08x"), FCrc::StrCrc32(*(Map + TEXT("|") + DisplayConfig)));
@@ -677,6 +714,7 @@ bool AHUICRSyncPCManagerBase::PreviewHostLayout(const FHUICRSyncCalibrationLayou
 		RestoreCalibrationLayout(Before);
 		return false;
 	}
+	Result.HostHMDCalibratorScale = Measurements.MainReference.GetScale3D();
 	for (auto& Screen : Result.Screens)
 	{
 		const auto HasSameId = [&Screen](const FHUICRSyncScreenPayload& Candidate) { return Screen.ScreenID == Candidate.ScreenID; };
@@ -712,6 +750,7 @@ bool AHUICRSyncPCManagerBase::SaveCommittedCalibration(const FHUICRSyncCalibrati
 	Save->PCLayoutVersion = Layout.Version;
 	Save->PCLayoutId = Layout.Id;
 	Save->PCLayoutScreens = Layout.Screens;
+	Save->HostHMDCalibratorScale = Layout.HostHMDCalibratorScale;
 	const FTransform Origin = GetViewpointReference();
 	for (FHUICRSyncScreenPayload& Screen : Save->PCLayoutScreens)
 	{
@@ -722,17 +761,51 @@ bool AHUICRSyncPCManagerBase::SaveCommittedCalibration(const FHUICRSyncCalibrati
 	Save->bMotionParallaxState = bGameMotionParallax;
 	Save->bHasFixedGameViewpoint = bHasFixedViewpoint;
 	Save->FixedGameViewpointRelative = FixedViewpointRelative;
-	return UGameplayStatics::SaveGameToSlot(Save, GetPCLayoutSaveSlot(), 0);
+	const FString Slot = GetPCLayoutSaveSlot();
+	if (SyncSubsystem && SyncSubsystem->GetCurrentDemoScene() != EHUICRDemoScene::None && UGameplayStatics::DoesSaveGameExist(Slot, 0))
+	{
+		if (const auto* Previous = Cast<UHUICRSyncCalibrationSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0)))
+		{
+			for (const FHUICRSyncScreenPayload& Screen : Previous->PCLayoutScreens)
+			{
+				if (!FindPCScreenBinding(Screen.ScreenID)) { Save->PCLayoutScreens.Add(Screen); }
+			}
+		}
+	}
+	return UGameplayStatics::SaveGameToSlot(Save, Slot, 0);
 }
 
 bool AHUICRSyncPCManagerBase::LoadCommittedCalibration(FHUICRSyncCalibrationLayout& Layout, bool& bGameMotionParallax)
 {
+	Layout = {};
 	const FString Slot = GetPCLayoutSaveSlot();
-	if (!UGameplayStatics::DoesSaveGameExist(Slot, 0))
+	const bool bDemo = SyncSubsystem && SyncSubsystem->GetCurrentDemoScene() != EHUICRDemoScene::None;
+	UHUICRSyncCalibrationSaveGame* Save = nullptr;
+	if (UGameplayStatics::DoesSaveGameExist(Slot, 0))
 	{
-		return false;
+		Save = Cast<UHUICRSyncCalibrationSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
 	}
-	auto* Save = Cast<UHUICRSyncCalibrationSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+	else if (bDemo)
+	{
+		// Older versions keyed saves by both level and nDisplay blueprint class.
+		const FString ClassBase = TEXT("/HUICRSync/Blueprints/BP_PC/nDisplays/2k/");
+		const FString Single = ClassBase + TEXT("NDC_Single2k_Viewport.NDC_Single2k_Viewport_C");
+		const FString Dual = ClassBase + TEXT("NDC_Dual2k_Viewport_Horizontal.NDC_Dual2k_Viewport_Horizontal_C");
+		const FString OldMain = TEXT("/HUICRSync/Maps/PC/Main_PC|");
+		const FString OldAssembly = TEXT("/Game/Demos/Assembly/Assembly_PC|");
+		for (const FString& OldKey : {OldMain + Dual, OldMain + Single, OldAssembly + Single})
+		{
+			const FString OldSlot = FString::Printf(TEXT("HUICRSync_PC_%08x"), FCrc::StrCrc32(*OldKey));
+			if (!UGameplayStatics::DoesSaveGameExist(OldSlot, 0)) { continue; }
+			Save = Cast<UHUICRSyncCalibrationSaveGame>(UGameplayStatics::LoadGameFromSlot(OldSlot, 0));
+			if (Save && Save->PCLayoutId.IsValid())
+			{
+				UGameplayStatics::SaveGameToSlot(Save, Slot, 0);
+				break;
+			}
+			Save = nullptr;
+		}
+	}
 	if (!Save)
 	{
 		return false;
@@ -741,17 +814,22 @@ bool AHUICRSyncPCManagerBase::LoadCommittedCalibration(FHUICRSyncCalibrationLayo
 	FixedViewpointRelative = Save->FixedGameViewpointRelative;
 	bHasFixedViewpoint = Save->bHasFixedGameViewpoint;
 	const FTransform Origin = GetViewpointReference();
-	const bool bMatchingScreens = Save->PCLayoutScreens.Num() == PCScreenBindings.Num() &&
+	const bool bMatchingScreens = (bDemo || Save->PCLayoutScreens.Num() == PCScreenBindings.Num()) &&
 		Save->PCLayoutScreens.ContainsByPredicate([](const FHUICRSyncScreenPayload& Screen) { return Screen.ScreenID == 0; }) &&
-		!Save->PCLayoutScreens.ContainsByPredicate([this](const FHUICRSyncScreenPayload& Screen)
+		!Save->PCLayoutScreens.ContainsByPredicate([this, bDemo](const FHUICRSyncScreenPayload& Screen)
 		{
-			return !FindPCScreenBinding(Screen.ScreenID) || !Screen.Transform.IsValid();
+			return (!bDemo && !FindPCScreenBinding(Screen.ScreenID)) || !Screen.Transform.IsValid();
 		});
 	if (Save->PCLayoutId.IsValid() && bMatchingScreens)
 	{
 		Layout.Version = Save->PCLayoutVersion;
 		Layout.Id = Save->PCLayoutId;
 		Layout.Screens = Save->PCLayoutScreens;
+		if (bDemo)
+		{
+			Layout.Screens.RemoveAll([this](const auto& Screen) { return !FindPCScreenBinding(Screen.ScreenID); });
+		}
+		Layout.HostHMDCalibratorScale = Save->HostHMDCalibratorScale;
 		Layout.MainReference = Save->PCMainReference * Origin;
 		for (FHUICRSyncScreenPayload& Screen : Layout.Screens)
 		{
@@ -759,10 +837,38 @@ bool AHUICRSyncPCManagerBase::LoadCommittedCalibration(FHUICRSyncCalibrationLayo
 			Screen.InitialTransform = Screen.InitialTransform * Origin;
 		}
 		RestoreCalibrationLayout(Layout);
+		if (bDemo)
+		{
+			FHUICRSyncCalibrationLayout Current;
+			if (CaptureCalibrationLayout(Current))
+			{
+				for (const auto& Binding : Current.Screens)
+				{
+					if (!Layout.Screens.ContainsByPredicate([&Binding](const auto& S) { return S.ScreenID == Binding.ScreenID; }))
+					{
+						Layout.Screens.Add(Binding);
+					}
+				}
+			}
+		}
 		const FHUICRSyncPCScreenBinding* Main = FindPCScreenBinding(0);
 		if (Main && IsValid(Main->ScreenComponent))
 		{
 			Layout.MainReference = GetMainCalibrationReference(*Main);
+			if (!Save->PCMainReference.GetScale3D().Equals(Layout.MainReference.GetScale3D()))
+			{
+				// Screen poses are still valid. Headsets calibrated against the old PC
+				// ruler must align again before their saved coordinate mapping can be used.
+				Layout.Id = FGuid::NewGuid();
+				++Layout.Version;
+				Save->PCLayoutId = Layout.Id;
+				Save->PCLayoutVersion = Layout.Version;
+				Save->PCMainReference = Layout.MainReference.GetRelativeTransform(Origin);
+				if (!UGameplayStatics::SaveGameToSlot(Save, Slot, 0))
+				{
+					UE_LOG(LogTemp, Warning, TEXT("HUICRSync could not persist the changed PC calibrator scale in slot %s."), *Slot);
+				}
+			}
 		}
 	}
 	RestoreFixedGameViewpoint();

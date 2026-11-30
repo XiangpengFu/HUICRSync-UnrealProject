@@ -77,6 +77,12 @@ void UHUICRSyncSubsystem::Deinitialize()
 void UHUICRSyncSubsystem::Tick(float DeltaTime)
 {
 	ReceiveData();
+	TickDemoTravel();
+	if (bOpeningDemoScene || bDemoTravelNeeded)
+	{
+		TickPresence();
+		return;
+	}
 	TickPawnPairing();
 
 	if (!bGameStopped && bConnectionState &&
@@ -251,6 +257,7 @@ void UHUICRSyncSubsystem::ReceiveData()
 		Reader << Magic;
 
 		FHUICRSyncPeerRuntimeState* Peer = nullptr;
+		int32 PacketDemoRevision = 0;
 		if (Magic == HUICRSyncProtocol::SessionMagic)
 		{
 			FGuid SourceSession, TargetSession;
@@ -261,6 +268,11 @@ void UHUICRSyncSubsystem::ReceiveData()
 				continue;
 			}
 			Peer->Info.LastReceiveTime = FPlatformTime::Seconds();
+			if (Magic == DemoScopeMagic)
+			{
+				Reader << PacketDemoRevision << Magic;
+				if (Reader.IsError() || PacketDemoRevision <= 0) { continue; }
+			}
 			if (FHUICRSyncPeerInfo* Snapshot = PeerInfos.Find(Peer->Info.PeerId))
 			{
 				Snapshot->LastReceiveTime = Peer->Info.LastReceiveTime;
@@ -275,6 +287,16 @@ void UHUICRSyncSubsystem::ReceiveData()
 		{
 			const FString DepartingId = Peer->Info.PeerId;
 			RemoveParticipant(DepartingId);
+			continue;
+		}
+		if (Magic == DemoControlMagic && Peer)
+		{
+			ReceiveDemoControl(*Peer, Reader);
+			continue;
+		}
+		const bool bSameDemoWorld = !Peer || (PacketDemoRevision == DemoRevision && IsPeerInDemoWorld(*Peer));
+		if (!bSameDemoWorld && Magic != HUICRSyncProtocol::PresenceMagic && Magic != HUICRSyncProtocol::CommandAckMagic)
+		{
 			continue;
 		}
 		if (Magic == FieldPacketMagic && Peer)
@@ -303,7 +325,7 @@ void UHUICRSyncSubsystem::ReceiveData()
 						Reader << Id;
 					}
 					ApplyHMDRoster(Revision, Participants);
-					ReadCalibrationStatus(Reader);
+					if (bSameDemoWorld) { ReadCalibrationStatus(Reader); }
 				}
 			}
 			continue;
@@ -1186,6 +1208,9 @@ bool UHUICRSyncSubsystem::SendReliableCommandToPeer(const FString& PeerId, const
 	if (Role == EHUICRSyncRole::HMD && HUICRSyncProtocol::IsConnectionHandshakeAddress(Address) && Pending.Args.Num() == 3)
 	{
 		Pending.Args.Add(HUICRSyncProtocol::IntArg(HUICRSyncProtocol::ProtocolVersion));
+		// Optional capability. Older PC builds ignore extra hello arguments.
+		Pending.Args.Add(HUICRSyncProtocol::IntArg(1)); // Host calibrator scale in calibration snapshots
+		Pending.Args.Add(HUICRSyncProtocol::IntArg(GetCurrentDemoScene() != EHUICRDemoScene::None ? 1 : 0));
 	}
 	Pending.LastSendTime = FPlatformTime::Seconds();
 	Pending.RetryCount = 0;
@@ -1284,6 +1309,7 @@ void UHUICRSyncSubsystem::ReserveActorID(EHUICRSyncActorType TypeCode, int32 Act
 
 void UHUICRSyncSubsystem::StopSync()
 {
+	ResetDemoConnection();
 	ResetLocalPawnPairing();
 	if (Role == EHUICRSyncRole::PC)
 	{
@@ -1922,6 +1948,8 @@ void UHUICRSyncSubsystem::HandleCommandPayload(FHUICRSyncPeerRuntimeState& Peer,
 		if (Role == EHUICRSyncRole::PC)
 		{
 			const bool bJoined = Peer.Info.ParticipantId == 0;
+			Peer.bSupportsHostCalibratorScale = Args.IsValidIndex(4) && Args[4].Type == EHUICRSyncCommandArgType::Int32 && Args[4].IntValue == 1;
+			Peer.bSupportsDemoTravel = Args.IsValidIndex(5) && Args[5].Type == EHUICRSyncCommandArgType::Int32 && Args[5].IntValue == 1;
 			if (bJoined)
 			{
 				Peer.Info.ParticipantId = NextParticipantId++;
@@ -2079,12 +2107,18 @@ void UHUICRSyncSubsystem::ResetLocalSession()
 	PoseSequence = 0;
 }
 
-void UHUICRSyncSubsystem::WriteSessionHeader(FArchive& Writer, const FHUICRSyncPeerRuntimeState& Peer) const
+void UHUICRSyncSubsystem::WriteSessionHeader(FArchive& Writer, const FHUICRSyncPeerRuntimeState& Peer, bool bScopeToDemoScene) const
 {
 	uint32 Magic = HUICRSyncProtocol::SessionMagic;
 	FGuid Source = LocalSession;
 	FGuid Target = Peer.RemoteSession;
 	Writer << Magic << Source << Target;
+	if (bScopeToDemoScene && DemoRevision > 0 && Peer.bSupportsDemoTravel)
+	{
+		uint32 Scope = DemoScopeMagic;
+		int32 Revision = DemoRevision;
+		Writer << Scope << Revision;
+	}
 }
 
 FHUICRSyncPeerRuntimeState* UHUICRSyncSubsystem::AcceptHandshake(const FIPv4Endpoint& Sender, const FHUICRSyncCommandPayload& Hello)
@@ -2269,6 +2303,7 @@ void UHUICRSyncSubsystem::RemoveParticipant(const FString& PeerId)
 	else
 	{
 		ResetLocalPawnPairing();
+		ResetDemoConnection();
 		ClearSessionTraffic();
 		ResetCalibrationSession();
 		DefaultPeerId.Reset();
@@ -2317,7 +2352,7 @@ void UHUICRSyncSubsystem::TickPresence()
 		{
 			continue;
 		}
-		if (Now - Peer.Info.LastReceiveTime > Timeout)
+		if (Now - Peer.Info.LastReceiveTime > Timeout && Now > Peer.DemoTravelGraceUntil)
 		{
 			ExpiredPeers.Add(Pair.Key);
 		}

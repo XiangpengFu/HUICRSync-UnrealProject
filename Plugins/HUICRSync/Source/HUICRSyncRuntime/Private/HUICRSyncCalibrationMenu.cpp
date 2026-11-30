@@ -6,6 +6,7 @@
 #include "Engine/GameInstance.h"
 #include "EngineUtils.h"
 #include "HUICRSyncHMDManagerBase.h"
+#include "HUICRSyncScreen.h"
 #include "HUICRSyncSpaceSetupSubsystem.h"
 #include "HUICRSyncSubsystem.h"
 
@@ -83,7 +84,7 @@ void UHUICRSyncCalibrationMenu::RefreshCalibrationControls()
 		return;
 	}
 	const bool bManaged = Session->UsesManagedCalibration();
-	const bool bCanEditScreen = !bManaged || (Session->bCanEditPCScreenLayout && !Session->bWaitingForCalibrationResult);
+	const bool bCanEditScreen = Session->CanEditCalibrationScreenSize();
 	const bool bCanEditMotion = !bManaged || Session->bCanEditGameMotionParallax;
 	const FText HostOnly = LOCTEXT("HostOnly", "Host only");
 	const FLinearColor DisabledColor(0.65, 0.65, 0.65);
@@ -106,6 +107,33 @@ void UHUICRSyncCalibrationMenu::RefreshCalibrationControls()
 		LOCTEXT("MotionParallax", "Motion Parallax"));
 	SetPermission(TEXT("GameMotionParallaxCheckBox"), TEXT("GameMotionParallaxLabel"), bCanEditMotion,
 		LOCTEXT("MotionParallax", "Motion Parallax"));
+	if (GetWidgetFromName(TEXT("ScreenYInput")))
+	{
+		const AHUICRSyncHMDManagerBase* Manager = Session->GetCalibrationHMDManager();
+		const AHUICRSyncScreen* Selected = Manager ? Manager->ManipulatedTargetScreen : nullptr;
+		const bool bCanEditPose = !bManaged || (IsValid(Selected) && Session->CanEditCalibrationScreenPose(Selected->ScreenID));
+		auto SetEditEnabled = [this](const TCHAR* Name, bool bEnabled)
+		{
+			if (UWidget* Control = GetWidgetFromName(Name))
+			{
+				Control->SetIsEnabled(bEnabled);
+			}
+		};
+		for (const TCHAR* Name : {TEXT("MoveLeft"), TEXT("MoveRight"), TEXT("MoveUp"), TEXT("MoveDown"),
+			TEXT("MoveForward"), TEXT("MoveBackward"), TEXT("ResetScreenPosition"), TEXT("PitchUp"),
+			TEXT("PitchDown"), TEXT("YawLeft"), TEXT("YawRight"), TEXT("RollLeft"), TEXT("RollRight"),
+			TEXT("ResetScreenRotation")})
+		{
+			SetEditEnabled(Name, bCanEditPose);
+		}
+		for (const TCHAR* Name : {TEXT("ScaleScreenYDown"), TEXT("ScaleScreenYUP"), TEXT("ScaleScreenZDown"),
+			TEXT("ScaleScreenZUp"), TEXT("ScreenYInput"), TEXT("ScreenZInput"), TEXT("ScaleCalibratorUp"),
+			TEXT("ScaleCalibratorDown"), TEXT("ResetCalibratorScale")})
+		{
+			SetEditEnabled(Name, bCanEditScreen);
+		}
+		SetEditEnabled(TEXT("SliderHandle"), bCanEditPose || bCanEditScreen);
+	}
 	if (bManaged)
 	{
 		for (const TCHAR* Name : {TEXT("MotionParallaxCheckBox"), TEXT("GameMotionParallaxCheckBox")})

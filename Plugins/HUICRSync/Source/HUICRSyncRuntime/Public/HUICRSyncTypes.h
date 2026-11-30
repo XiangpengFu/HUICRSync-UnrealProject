@@ -123,6 +123,9 @@ struct FHUICRSyncCalibrationLayout
 	int32 Version = 0;
 	FGuid Id;
 	FTransform MainReference = FTransform::Identity;
+	// The physical ruler on the Host Quest. MainReference instead carries the PC ruler.
+	// Older PC saves have no Host measurement until the Host restores or commits its calibration.
+	FVector HostHMDCalibratorScale = FVector::ZeroVector;
 	TArray<FHUICRSyncScreenPayload> Screens;
 	// Per-round pose edits. The saved layout only contains the accepted poses and control preferences.
 	TSet<int32> EditedScreenIds;

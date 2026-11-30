@@ -95,4 +95,18 @@ protected:
 
 	UFUNCTION()
 	void HandleCalibrationStateChanged(bool bNewCalibrationState);
+
+private:
+	UFUNCTION()
+	void RefreshGrabPermissions();
+
+	TWeakObjectPtr<UActorComponent> GrabComponent;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UObject> OriginalSingleGrabTransformer;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UObject> OriginalMultiGrabTransformer;
+
+	bool bGrabPermissionsOverridden = false;
 };

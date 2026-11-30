@@ -156,6 +156,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "HUICR Sync|Manipulation")
 	void ScaleCalibrator(FVector DeltaVector);
 
+	/** True offline or when this headset owns the current Host calibration turn. */
+	UFUNCTION(BlueprintPure, Category = "HUICR Sync|Manipulation")
+	bool CanEditCalibratorScale() const;
+
 	UFUNCTION(BlueprintCallable, Category = "HUICR Sync|Manipulation")
 	void ResetScreenPosition();
 
@@ -186,7 +190,8 @@ public:
 	bool FinishCalibrationTurn();
 	bool ApplyCalibrationLayout(const FHUICRSyncCalibrationLayout& Layout, bool bHostTurn);
 	void RestoreGuestActorMapping(const FTransform& SavedPCMain);
-	void BeginLocalCalibrationTurn(const TMap<int32, bool>& SavedScreenControls);
+	void BeginLocalCalibrationTurn(const TMap<int32, bool>& SavedScreenControls, const FVector& HostCalibratorScale);
+	void SetLocalCalibratorScale(const FVector& Scale);
 	void EndLocalCalibrationTurn(bool bAccepted);
 
 protected:
@@ -199,6 +204,8 @@ protected:
 	FHUICRSyncScreenPayload ConvertScreenPayloadHMDToPC(const FHUICRSyncScreenPayload& Payload) const;
 	FHUICRSyncScreenPayload ConvertScreenPayloadPCToHMD(const FHUICRSyncScreenPayload& Payload) const;
 	void RestoreRegisteredScreenIDsAndCalibration();
+	void SetManipulatedScreen(AHUICRSyncScreen* Screen);
+	bool CanEditSelectedScreenPose() const;
 	void PrepareRegisteredScreensForSave();
 	TArray<int32> BuildSavedScreenIDFallbackOrder() const;
 	void RestoreSavedGuestScreens();
@@ -216,6 +223,8 @@ protected:
 	FHUICRSyncGuestActorMapping PreCalibrationGuestActorMapping;
 	FTransform PreCalibrationTransform = FTransform::Identity;
 	FTransform PreCalibrationInverse = FTransform::Identity;
+	FVector PreCalibrationCalibratorScale = FVector::OneVector;
+	TOptional<FVector> CalibrationTurnScale;
 	FTransform SubmittedMainReference = FTransform::Identity;
 	FTransform SubmittedMainScreenTransform = FTransform::Identity;
 	FGuid PendingAppliedLayoutId;

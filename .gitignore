@@ -29,6 +29,7 @@ Plugins/**/Saved/
 
 # Local HUICRSync automation tests
 /Plugins/HUICRSync/Source/*/Private/Tests/
+/Source/HUICRPluginProject/Private/Tests/
 
 # Local Codex / agent workspace metadata
 .agents/
