@@ -6,7 +6,7 @@ HUICRSync Unreal Project is a configured Unreal Engine project containing the HU
 
 This repository is published as a full Unreal project instead of a plugin-only package so users can open a prepared project, inspect the PC/HMD target setup, and test the plugin with the included maps and plugin content.
 
-[Documentation](https://docs.google.com/document/d/1QEA5fVsKI_13PSLdf3zYzIFJwhTKwoPB/edit?usp=sharing&ouid=109036393877611616167&rtpof=true&sd=true)
+[Documentation](https://drive.google.com/file/d/1sr5aELjBvvyyjtBK6ZxY_1-nO2woAIa8/view?usp=sharing)
 
 [Tutorial Video](https://youtu.be/aMNd2WfbMAo)
 
