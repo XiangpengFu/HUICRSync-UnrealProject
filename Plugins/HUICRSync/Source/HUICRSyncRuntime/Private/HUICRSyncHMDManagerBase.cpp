@@ -1090,26 +1090,17 @@ bool AHUICRSyncHMDManagerBase::ApplyCalibrationLayout(const FHUICRSyncCalibratio
 	const FTransform PCReference = Layout.GetMainReferenceForTurn(bHostTurn);
 	// The PC snapshots this value on the first Stop request. A later Host commit can
 	// arrive before the reply or a retry without changing this headset's chosen layout.
-	const FVector GuestCalibratorScale = Layout.HostHMDCalibratorScale.GetAbsMin() > UE_SMALL_NUMBER ?
+	const FVector HMDCalibratorScale = !bHostTurn && Layout.HostHMDCalibratorScale.GetAbsMin() > UE_SMALL_NUMBER ?
 		Layout.HostHMDCalibratorScale : LocalReference.GetScale3D();
-	const FVector GuestScaleRatio = bHostTurn ? FVector::OneVector : GuestCalibratorScale / PCCalibratorScale;
 	if (!bHostTurn)
 	{
-		// Convert screen offsets in the main screen's axes so rotation and non-uniform scale stay separate.
 		LocalReference.SetScale3D(FVector::OneVector);
 	}
 	const FTransform ToHMD = PCReference.Inverse() * LocalReference;
-	const auto ResolveScreenTransform = [&](const FTransform& Transform)
-	{
-		FTransform Resolved = Transform * ToHMD;
-		if (!bHostTurn)
-		{
-			const FVector OffsetFromPCMain = PCReference.InverseTransformPosition(Transform.GetLocation());
-			Resolved.SetLocation(LocalReference.TransformPosition(OffsetFromPCMain * GuestScaleRatio));
-			Resolved.SetScale3D(Resolved.GetScale3D() * GuestScaleRatio);
-		}
-		return Resolved;
-	};
+	// Convert spacing in the main screen's axes using the two calibration rulers.
+	FTransform HMDScreenReference = SubmittedMainScreenTransform;
+	HMDScreenReference.SetScale3D(HMDCalibratorScale);
+	const auto ScreenMapping = FHUICRSyncGuestActorMapping::FromCalibrationReferences(Layout.MainReference, HMDScreenReference);
 	TMap<int32, AHUICRSyncScreen*> ExistingScreens;
 	for (AHUICRSyncScreen* Screen : RegisteredScreens)
 	{
@@ -1122,7 +1113,7 @@ bool AHUICRSyncHMDManagerBase::ApplyCalibrationLayout(const FHUICRSyncCalibratio
 	{
 		if (!ExistingScreens.Contains(Screen.ScreenID))
 		{
-			AHUICRSyncScreen* NewScreen = SpawnLayoutScreen(Screen.ScreenID, ResolveScreenTransform(Screen.Transform));
+			AHUICRSyncScreen* NewScreen = SpawnLayoutScreen(Screen.ScreenID, ScreenMapping.ToHMD(Screen.Transform));
 			if (!NewScreen)
 			{
 				for (const auto& Created : NewScreensThisTurn)
@@ -1143,10 +1134,8 @@ bool AHUICRSyncHMDManagerBase::ApplyCalibrationLayout(const FHUICRSyncCalibratio
 	FHUICRSyncGuestActorMapping ActorMapping;
 	if (!bHostTurn)
 	{
-		ActorMapping.PCMain = PCReference;
-		ActorMapping.HMDMain = LocalReference;
-		ActorMapping.ScaleRatio = GuestScaleRatio;
-		SetLocalCalibratorScale(GuestCalibratorScale);
+		ActorMapping = ScreenMapping;
+		SetLocalCalibratorScale(HMDCalibratorScale);
 	}
 	SyncSubsystem->SetLocalCalibrationMapping(ToHMD, LocalReference.Inverse() * PCReference, ActorMapping);
 	Main->SetActorTransform(SubmittedMainScreenTransform);
@@ -1165,8 +1154,8 @@ bool AHUICRSyncHMDManagerBase::ApplyCalibrationLayout(const FHUICRSyncCalibratio
 			}
 		}
 		FHUICRSyncScreenPayload Resolved = Screen;
-		Resolved.Transform = ResolveScreenTransform(Screen.Transform);
-		Resolved.InitialTransform = ResolveScreenTransform(Screen.InitialTransform);
+		Resolved.Transform = ScreenMapping.ToHMD(Screen.Transform);
+		Resolved.InitialTransform = ScreenMapping.ToHMD(Screen.InitialTransform);
 		Resolved.bRemoteControlsLocalScreen = false;
 		const bool bPrivateControlPreference = LocalScreen->bControlRemoteScreen;
 		LocalScreen->ApplyScreenPayload(Resolved);

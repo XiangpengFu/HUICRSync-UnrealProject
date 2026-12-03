@@ -1,6 +1,6 @@
 # HUICRSync showcase and assembly puzzles
 
-Start in the three-asset showcase. Both PC maps use the same single-screen nDisplay setup, with one 2560 × 1440 viewport on screen 0. After calibration, the Host can select **Open puzzles** above the main screen to take the PC and every connected headset into the puzzle room. The Host can select **Back to showcase** next to the puzzle button to bring everyone back. Guests can assemble, score and replay puzzles. The first puzzle each time the group enters is an arch bridge. **Play again** cycles through the bridge, house and castle.
+Start in the three-asset showcase. Both PC maps use the same single-screen nDisplay setup, with one 1920 × 1080 viewport on screen 0. After calibration, the Host can select **Open puzzles** above the main screen to take the PC and every connected headset into the puzzle room. The Host can select **Back to showcase** next to the puzzle button to bring everyone back. Guests can assemble, score and replay puzzles. The first puzzle each time the group enters is an arch bridge. **Play again** cycles through the bridge, house and castle.
 
 | Plugin folder | Contents |
 | --- | --- |

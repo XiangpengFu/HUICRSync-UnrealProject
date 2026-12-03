@@ -33,7 +33,7 @@ public class HUICRSyncRuntime : ModuleRules
 		PrivateDefinitions.Add("HUICR_WITH_QUEST_INPUT=" + (bHasQuestInput ? "1" : "0"));
 		if (bHasQuestInput)
 		{
-			PrivateDependencyModuleNames.AddRange(new[] { "OculusInteraction", "OculusInteractionPrebuilts", "HeadMountedDisplay" });
+			PrivateDependencyModuleNames.AddRange(new[] { "OculusInteraction", "OculusInteractionPrebuilts", "HeadMountedDisplay", "InputCore" });
 		}
 
 		if (Target.Platform == UnrealTargetPlatform.Android)

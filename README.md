@@ -1,14 +1,14 @@
 # HUICRSync Unreal Project (UE5.6.1-v85)
 
-HUICRSync enables cross-reality (CR) applications by supporting the integration and spatial calibration of a Meta Quest 3 headset with any number of PC-driven 2D displays, regardless of their physical size or spatial arrangement. It keeps application state and runtime data synchronized between the HMD and PC, while its payload system supports commonly used data across common Unreal Engine gameplay actor types, including user-defined synchronized actors.
+HUICRSync enables cross-reality (CR) applications by supporting the integration and spatial calibration of one or more Meta Quest 3 headsets with any number of PC-driven 2D displays, regardless of their physical size or spatial arrangement. It keeps application state and runtime data synchronized between the headsets and the PC, while its payload system supports commonly used data across common Unreal Engine gameplay actor types, including user-defined synchronized actors.
 
 HUICRSync Unreal Project is a configured Unreal Engine project containing the HUICRSync runtime plugin. The plugin provides a reusable PC/HMD synchronization layer for mixed-reality workflows using UDP state packets, UDP commands, calibration state, nDisplay screen binding, and synchronized runtime actor spawning.
 
 This repository is published as a full Unreal project instead of a plugin-only package so users can open a prepared project, inspect the PC/HMD target setup, and test the plugin with the included maps and plugin content.
 
-Documentation: https://drive.google.com/file/d/1jxLM1swn0d_kw_9Zuo3iSvRMKuPGa8j7/view?usp=sharing
+[Documentation](https://docs.google.com/document/d/1QEA5fVsKI_13PSLdf3zYzIFJwhTKwoPB/edit?usp=sharing&ouid=109036393877611616167&rtpof=true&sd=true)
 
-Tutorial Video: https://youtu.be/dEcZ0Hj-dEo
+[Tutorial Video](https://youtu.be/aMNd2WfbMAo)
 
 Full Experience Video (implemented with HUICRSync): https://youtu.be/v97zrFEHjj0
 

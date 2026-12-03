@@ -332,8 +332,10 @@ bool AHUICRSyncPCManagerBase::InitializeNDisplayScreens()
 			DefaultViewportTransform.GetLocation() - PCMainScreen->GetComponentTransform().GetLocation();
 	}
 
+	TMap<USceneComponent*, FTransform> PreviousScreenBaselines;
 	for (FHUICRSyncPCScreenBinding& Binding : PCScreenBindings)
 	{
+		PreviousScreenBaselines.Add(Binding.ScreenComponent, Binding.InitialTransform);
 		if (IsValid(Binding.SpawnedVisualActor))
 		{
 			Binding.SpawnedVisualActor->Destroy();
@@ -367,6 +369,15 @@ bool AHUICRSyncPCManagerBase::InitializeNDisplayScreens()
 		++NextScreenID;
 	}
 
+	// Rebuilding the bindings for a live root must not replace its authored sizes with calibrated sizes.
+	for (FHUICRSyncPCScreenBinding& Binding : PCScreenBindings)
+	{
+		if (const FTransform* Baseline = PreviousScreenBaselines.Find(Binding.ScreenComponent))
+		{
+			Binding.InitialTransform = *Baseline;
+		}
+	}
+
 	if (bAutoSpawnPCCalibrators)
 	{
 		SpawnAllPCCalibrators();
@@ -387,8 +398,11 @@ bool AHUICRSyncPCManagerBase::RegisterPCScreenComponent(int32 ScreenID, USceneCo
 
 	if (FHUICRSyncPCScreenBinding* ExistingBinding = FindPCScreenBinding(ScreenID))
 	{
-		ExistingBinding->ScreenComponent = ScreenComponent;
-		ExistingBinding->InitialTransform = ScreenComponent->GetComponentTransform();
+		if (ExistingBinding->ScreenComponent != ScreenComponent)
+		{
+			ExistingBinding->ScreenComponent = ScreenComponent;
+			ExistingBinding->InitialTransform = ScreenComponent->GetComponentTransform();
+		}
 		ExistingBinding->bApplyTransformAutomatically = bApplyTransformAutomatically;
 		if (IsValid(ExistingBinding->SpawnedVisualActor))
 		{
@@ -482,6 +496,28 @@ bool AHUICRSyncPCManagerBase::RestorePCScreen(int32 ScreenID)
 	return true;
 }
 
+void AHUICRSyncPCManagerBase::ApplyNDisplayScreenPreset(const FHUICRSyncPCScreenBinding& Binding)
+{
+	FTransform Target = Binding.InitialTransform;
+	const FHUICRSyncPCScreenBinding* Main = FindPCScreenBinding(0);
+	if (Binding.ScreenID != 0 && Main && IsValid(Main->ScreenComponent))
+	{
+		// Move the authored arrangement rigidly with the main screen. Mesh scale describes panel dimensions.
+		const FQuat RotationDelta = Main->ScreenComponent->GetComponentQuat() * Main->InitialTransform.GetRotation().Inverse();
+		const FVector AuthoredOffset = Target.GetLocation() - Main->InitialTransform.GetLocation();
+		Target.SetLocation(Main->ScreenComponent->GetComponentLocation() + RotationDelta.RotateVector(AuthoredOffset));
+		Target.SetRotation((RotationDelta * Target.GetRotation()).GetNormalized());
+	}
+	FVector Scale = Target.GetScale3D();
+	Scale.X = Binding.ScreenComponent->GetComponentScale().X;
+	Target.SetScale3D(Scale);
+	if (!Binding.ScreenComponent->GetComponentTransform().Equals(Target))
+	{
+		Binding.ScreenComponent->SetWorldTransform(Target);
+		UpdatePCScreenVisual(Binding.ScreenID);
+	}
+}
+
 bool AHUICRSyncPCManagerBase::ApplyHMDScreenPayload(const FHUICRSyncScreenPayload& Payload)
 {
 	FHUICRSyncPCScreenBinding* Binding = FindPCScreenBinding(Payload.ScreenID);
@@ -492,7 +528,7 @@ bool AHUICRSyncPCManagerBase::ApplyHMDScreenPayload(const FHUICRSyncScreenPayloa
 
 	if (!Payload.bRemoteControlsLocalScreen)
 	{
-		RestorePCScreen(Payload.ScreenID);
+		ApplyNDisplayScreenPreset(*Binding);
 
 		// HMD sends screen payloads in PC space after applying the PC calibrator reference.
 		// If PC owns this screen, send the restored PC-space screen back for HMD-side conversion.
@@ -685,29 +721,54 @@ bool AHUICRSyncPCManagerBase::PreviewHostLayout(const FHUICRSyncCalibrationLayou
 	{
 		return false;
 	}
-	const FTransform ToPC = Measurements.MainReference.Inverse() * Before.MainReference;
+	FHUICRSyncGuestActorMapping ScreenMapping = FHUICRSyncGuestActorMapping::FromCalibrationReferences(
+		Before.MainReference, Measurements.MainReference);
 	const bool bFirstLayout = !CommittedLayout.Id.IsValid();
-	TArray<FHUICRSyncScreenPayload> Screens = Measurements.Screens;
-	Screens.Sort([](const FHUICRSyncScreenPayload& A, const FHUICRSyncScreenPayload& B) { return A.ScreenID < B.ScreenID; });
-	for (FHUICRSyncScreenPayload& Screen : Screens)
+	TSet<int32> ControlledScreenIds;
+	Before.Screens.Sort([](const FHUICRSyncScreenPayload& A, const FHUICRSyncScreenPayload& B) { return A.ScreenID < B.ScreenID; });
+	for (const FHUICRSyncScreenPayload& PreviousScreen : Before.Screens)
 	{
-		if (!FindPCScreenBinding(Screen.ScreenID))
+		const int32 ScreenID = PreviousScreen.ScreenID;
+		const FHUICRSyncPCScreenBinding* Binding = FindPCScreenBinding(ScreenID);
+		if (!Binding || !IsValid(Binding->ScreenComponent))
 		{
 			continue;
 		}
-		const bool bPoseEdited = Screen.bRemoteControlsLocalScreen &&
-			(bFirstLayout || Measurements.EditedScreenIds.Contains(Screen.ScreenID));
-		if (!bFirstLayout && !bPoseEdited)
+		const auto HasSameID = [ScreenID](const FHUICRSyncScreenPayload& Screen) { return Screen.ScreenID == ScreenID; };
+		const FHUICRSyncScreenPayload* Measurement = Measurements.Screens.FindByPredicate(HasSameID);
+		const FHUICRSyncScreenPayload* Preference = Measurement ? Measurement : CommittedLayout.Screens.FindByPredicate(HasSameID);
+		const bool bControlled = Preference && Preference->bRemoteControlsLocalScreen;
+		if (bControlled)
 		{
-			continue;
+			ControlledScreenIds.Add(ScreenID);
 		}
-		Screen.Transform = Screen.Transform * ToPC;
-		Screen.InitialTransform = Screen.InitialTransform * ToPC;
-		if (ApplyHMDScreenPayload(Screen) && bPoseEdited)
+		else
 		{
-			Result.EditedScreenIds.Add(Screen.ScreenID);
+			ApplyNDisplayScreenPreset(*Binding);
 		}
-		OnScreenPayloadReceived.Broadcast(Screen);
+		if (Measurement && (bFirstLayout || (bControlled && Measurements.EditedScreenIds.Contains(ScreenID))))
+		{
+			FHUICRSyncScreenPayload Screen = *Measurement;
+			Screen.Transform = ScreenMapping.ToPC(Screen.Transform);
+			Screen.InitialTransform = ScreenMapping.ToPC(Screen.InitialTransform);
+			if (bControlled && ApplyHMDScreenPayload(Screen))
+			{
+				Result.EditedScreenIds.Add(ScreenID);
+			}
+			OnScreenPayloadReceived.Broadcast(Screen);
+		}
+		if (ScreenID == 0)
+		{
+			// A measured secondary and the headset's final reply must use the same resolved main reference.
+			const FHUICRSyncPCScreenBinding* Main = FindPCScreenBinding(0);
+			if (!Main || !IsValid(Main->ScreenComponent))
+			{
+				RestoreCalibrationLayout(Before);
+				return false;
+			}
+			ScreenMapping = FHUICRSyncGuestActorMapping::FromCalibrationReferences(
+				GetMainCalibrationReference(*Main), Measurements.MainReference);
+		}
 	}
 	if (!CaptureCalibrationLayout(Result))
 	{
@@ -717,13 +778,7 @@ bool AHUICRSyncPCManagerBase::PreviewHostLayout(const FHUICRSyncCalibrationLayou
 	Result.HostHMDCalibratorScale = Measurements.MainReference.GetScale3D();
 	for (auto& Screen : Result.Screens)
 	{
-		const auto HasSameId = [&Screen](const FHUICRSyncScreenPayload& Candidate) { return Screen.ScreenID == Candidate.ScreenID; };
-		const FHUICRSyncScreenPayload* Input = Screens.FindByPredicate(HasSameId);
-		if (!Input)
-		{
-			Input = CommittedLayout.Screens.FindByPredicate(HasSameId);
-		}
-		Screen.bRemoteControlsLocalScreen = Input && Input->bRemoteControlsLocalScreen;
+		Screen.bRemoteControlsLocalScreen = ControlledScreenIds.Contains(Screen.ScreenID);
 	}
 	return true;
 }

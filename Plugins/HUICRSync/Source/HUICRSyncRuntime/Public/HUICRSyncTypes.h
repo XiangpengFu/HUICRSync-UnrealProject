@@ -177,6 +177,17 @@ struct FHUICRSyncGuestActorMapping
 	UPROPERTY()
 	FVector ScaleRatio = FVector::ZeroVector;
 
+	static FHUICRSyncGuestActorMapping FromCalibrationReferences(const FTransform& PCReference, const FTransform& HMDReference)
+	{
+		FHUICRSyncGuestActorMapping Mapping;
+		Mapping.PCMain = PCReference;
+		Mapping.HMDMain = HMDReference;
+		Mapping.PCMain.SetScale3D(FVector::OneVector);
+		Mapping.HMDMain.SetScale3D(FVector::OneVector);
+		Mapping.ScaleRatio = HMDReference.GetScale3D() / PCReference.GetScale3D();
+		return Mapping;
+	}
+
 	bool IsValid() const
 	{
 		return !ScaleRatio.ContainsNaN() && ScaleRatio.GetAbsMin() > UE_SMALL_NUMBER;

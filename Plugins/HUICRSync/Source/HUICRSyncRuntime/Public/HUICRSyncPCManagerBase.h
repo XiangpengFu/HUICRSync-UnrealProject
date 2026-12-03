@@ -207,6 +207,7 @@ public:
 protected:
 	FString GetPCLayoutSaveSlot() const;
 	FTransform GetMainCalibrationReference(const FHUICRSyncPCScreenBinding& Main) const;
+	void ApplyNDisplayScreenPreset(const FHUICRSyncPCScreenBinding& Binding);
 	FTransform GetViewpointReference() const;
 	FTransform FixedViewpointRelative = FTransform::Identity;
 	FTransform LastTrackedGameViewpoint = FTransform::Identity;

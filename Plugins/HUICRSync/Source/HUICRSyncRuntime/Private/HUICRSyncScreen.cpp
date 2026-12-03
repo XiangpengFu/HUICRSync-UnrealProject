@@ -182,7 +182,9 @@ void AHUICRSyncScreen::SaveScreenCalibration(UHUICRSyncCalibrationSaveGame* Save
 	}
 
 	SaveGame->ScreenOffsetMap.Add(ScreenID, GetActorLocation() - InitialTransform.GetLocation());
-	SaveGame->ScreenRotationMap.Add(ScreenID, GetActorRotation() - InitialTransform.Rotator());
+	// InitScreen reapplies the saved rotation in the original screen's local axes.
+	const FQuat LocalRotation = InitialTransform.GetRotation().Inverse() * GetActorQuat();
+	SaveGame->ScreenRotationMap.Add(ScreenID, LocalRotation.Rotator());
 	SaveGame->ScreenScaleMap.Add(ScreenID, GetActorScale3D());
 	SaveGame->ShouldScreenControlRemoteMap.Add(ScreenID, bControlRemoteScreen);
 }

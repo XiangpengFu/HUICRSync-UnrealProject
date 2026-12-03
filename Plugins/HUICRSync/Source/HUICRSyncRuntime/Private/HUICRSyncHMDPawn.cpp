@@ -9,6 +9,8 @@
 #include "HUICRSyncSubsystem.h"
 #include "UObject/UnrealType.h"
 #if HUICR_WITH_QUEST_INPUT
+#include "IMotionController.h"
+#include "InputCoreTypes.h"
 #include "MotionControllerComponent.h"
 #include "Rig/IsdkRayInteractionRigComponent.h"
 #include "Rig/IsdkRigComponent.h"
@@ -307,19 +309,31 @@ void AHUICRSyncHMDPawn::ApplyPreferredHand(EHUICRHand Hand)
 			Ray->SetActive(Rig->GetHandedness() == PointingHand);
 		}
 	}
-	// Optional visual pointers keep their authored grip-relative offset, orientation and size.
-	const FName GripSource = Hand == EHUICRHand::Left ? FName(TEXT("Left")) : FName(TEXT("Right"));
+	// ISDK can change the same component from Right to RightAim (likewise for Left) as tracking changes.
+	const EControllerHand DesiredHand = Hand == EHUICRHand::Left ? EControllerHand::Left : EControllerHand::Right;
+	const FName DefaultSource = Hand == EHUICRHand::Left ? IMotionController::LeftHandSourceId : IMotionController::RightHandSourceId;
+	UMotionControllerComponent* PointingGrip = nullptr;
 	TInlineComponentArray<UMotionControllerComponent*> Controllers(this);
 	for (UMotionControllerComponent* Grip : Controllers)
 	{
-		if (Grip->GetTrackingMotionSource() == GripSource)
+		const FName Source = Grip->GetTrackingMotionSource();
+		if (Source == DefaultSource)
 		{
-			for (UActorComponent* Component : GetComponentsByTag(USceneComponent::StaticClass(), TEXT("HUICR.PointingVisual")))
-			{
-				auto* Visual = CastChecked<USceneComponent>(Component);
-				Visual->AttachToComponent(Grip, FAttachmentTransformRules::KeepRelativeTransform, Visual->GetAttachSocketName());
-			}
+			PointingGrip = Grip;
 			break;
+		}
+		EControllerHand SourceHand;
+		if (!PointingGrip && IMotionController::GetHandEnumForSourceName(Source, SourceHand) && SourceHand == DesiredHand)
+		{
+			PointingGrip = Grip;
+		}
+	}
+	if (PointingGrip)
+	{
+		for (UActorComponent* Component : GetComponentsByTag(USceneComponent::StaticClass(), TEXT("HUICR.PointingVisual")))
+		{
+			auto* Visual = CastChecked<USceneComponent>(Component);
+			Visual->AttachToComponent(PointingGrip, FAttachmentTransformRules::KeepRelativeTransform, Visual->GetAttachSocketName());
 		}
 	}
 #endif
