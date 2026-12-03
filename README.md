@@ -1,6 +1,8 @@
 # HUICRSync Unreal Project (UE5.6.1-v85)
 
-HUICRSync enables cross-reality (CR) applications by supporting the integration and spatial calibration of one or more Meta Quest 3 headsets with any number of PC-driven 2D displays, regardless of their physical size or spatial arrangement. It keeps application state and runtime data synchronized between the headsets and the PC, while its payload system supports commonly used data across common Unreal Engine gameplay actor types, including user-defined synchronized actors.
+HUICRSync supports both **single-user and multiplayer cross-reality experiences**. Players share a scene on PC-driven displays and use their own Meta Quest 3 headsets to interact with objects together.
+
+The plugin spatially aligns each headset with any number of 2D displays, regardless of their physical size or arrangement. It keeps application state and runtime data synchronized between the headsets and the PC. Its payload system supports common Unreal Engine gameplay actor types as well as user-defined synchronized actors.
 
 HUICRSync Unreal Project is a configured Unreal Engine project containing the HUICRSync runtime plugin. The plugin provides a reusable PC/HMD synchronization layer for mixed-reality workflows using UDP state packets, UDP commands, calibration state, nDisplay screen binding, and synchronized runtime actor spawning.
 
@@ -46,7 +48,9 @@ TVCG Paper DOI: `10.1109/TVCG.2026.3747530`
 
 ### Try the included demos
 
-The PC and Quest start in the three-asset showcase. Both PC maps use the same single-screen nDisplay configuration. After calibration, the Host can select **Open puzzles** above the main screen to bring everyone into the assembly room, or **Back to showcase** beside the puzzle button to return. Every player can assemble, score and replay the bridge, house and castle. [Build and launch the demos](Plugins/HUICRSync/Tools/Assembly/README.md).
+The PC and Quest start in the three-asset showcase. Both PC maps use the same single-screen nDisplay configuration. After calibration, the Host can select **Open puzzles** above the main screen to bring everyone into the assembly room, or **Back to showcase** beside the puzzle button to return.
+
+In the bridge puzzle, two players can grab different pieces at the same time, fit them together, and see their team score on the shared display. Either player can select **Play again** to try the next puzzle, such as the house or castle. [Build and launch the demos](Plugins/HUICRSync/Tools/Assembly/README.md).
 
 ### One PC avatar per headset
 
